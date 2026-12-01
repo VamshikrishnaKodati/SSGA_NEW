@@ -331,6 +331,7 @@ public class ImportJobService {
                     j.uploaded_by,
                     j.submitted_by,
                     j.submitted_at::text AS submitted_at,
+                    (j.rejection_reason IS NOT NULL AND j.status IN ('VALIDATED', 'DRAFT_IMPORTED')) AS returned_for_correction,
                     (
                         SELECT string_agg(f.display_name, ', ' ORDER BY f.display_name)
                         FROM public.import_job_assignments a
@@ -356,7 +357,8 @@ public class ImportJobService {
                         rs.getObject("uploaded_by", Long.class),
                         rs.getObject("submitted_by", Long.class),
                         rs.getString("submitted_at"),
-                        rs.getString("approvers")
+                        rs.getString("approvers"),
+                        rs.getBoolean("returned_for_correction")
                 )
         );
     }

@@ -249,8 +249,8 @@ export const periodApi = {
 }
 
 export const payrollApi = {
-  listBatches(periodId) {
-    return request(`/payroll/batches${query({ periodId })}`)
+  listBatches(periodId, options) {
+    return request(`/payroll/batches${query({ periodId })}`, options)
   },
 
   getBatch(id) {
@@ -453,8 +453,8 @@ export const adminRoleApi = {
 }
 
 export const statementApi = {
-  list({ periodId, divisionId } = {}) {
-    return request(`/statements${query({ periodId, divisionId })}`)
+  list({ periodId, divisionId } = {}, options) {
+    return request(`/statements${query({ periodId, divisionId })}`, options)
   },
 
   get(id) {
@@ -481,8 +481,8 @@ export const importApi = {
     return requestForm('/import/jobs/upload', formData)
   },
 
-  listJobs() {
-    return request('/import/jobs')
+  listJobs(options) {
+    return request('/import/jobs', options)
   },
   analyze(jobId) {
     return request(`/import/jobs/${jobId}/analyze`, { method: 'POST' })

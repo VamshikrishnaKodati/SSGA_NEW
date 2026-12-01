@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createAbility, primaryRoleLabel, visibleNav } from '../lib/permissions.js'
+import { useWorkflowNotifications } from '../lib/useWorkflowNotifications.js'
 import { authApi } from '../services/api.js'
 import { ConfirmDialog, Icon } from './ui.jsx'
 import RoleDashboard from '../pages/RoleDashboards.jsx'
@@ -106,7 +107,9 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
     }
   }
 
-  const pageProps = { user, ability, onSessionExpired, onNavigate: navigate }
+  const notifications = useWorkflowNotifications(user, ability, !switchingRole, onSessionExpired)
+  const pendingCount = notifications.items.filter(item => item.actionable).length
+  const pageProps = { user, ability, onSessionExpired, onNavigate: navigate, notifications }
 
   return (
     <div className="shell">
@@ -174,10 +177,11 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
             type="button"
             className="icon-button shell-notifications-button"
             onClick={() => navigate('notifications')}
-            aria-label="Open notifications"
+            aria-label={pendingCount ? `Open notifications (${pendingCount} action items)` : 'Open notifications'}
             title="Open notifications"
           >
             <Icon name="bell" size={16} />
+            {pendingCount > 0 && <span aria-hidden="true">{pendingCount > 99 ? '99+' : pendingCount}</span>}
           </button>
 
           {user.assignments?.length > 1 ? (

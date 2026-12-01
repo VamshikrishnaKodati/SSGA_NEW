@@ -13,6 +13,7 @@ public record ImportJobSummaryResponse(
         Long uploadedBy,
         Long submittedBy,
         String submittedAt,
-        String approvers
+        String approvers,
+        boolean returnedForCorrection
 ) {
 }
