@@ -100,6 +100,7 @@ public class ImportJobSheetValidationService {
         }
 
         rlsContext.setCurrentUser();
+        ImportJobMutationGuard.lockEditable(jdbcTemplate, jobId);
 
         List<Map<String, Object>> records = jdbcTemplate.queryForList(
                 """
@@ -139,6 +140,7 @@ public class ImportJobSheetValidationService {
                 "SALARY_ENTITLEMENTS",
                 "EMPLOYEE_MASTER",
                 "EMPLOYEE_MASTER_AND_COMPONENTS",
+                "EMPLOYEES_AND_MONTHLY_PAYROLL",
                 "PAYROLL_HISTORY",
                 "SALARY_REVISIONS"
         ).contains(confirmedType)) {
@@ -146,6 +148,7 @@ public class ImportJobSheetValidationService {
                     HttpStatus.CONFLICT,
                     "Confirm the worksheet as SALARY_ENTITLEMENTS, "
                             + "EMPLOYEE_MASTER, EMPLOYEE_MASTER_AND_COMPONENTS, "
+                            + "EMPLOYEES_AND_MONTHLY_PAYROLL, "
                             + "PAYROLL_HISTORY or SALARY_REVISIONS before validation."
             );
         }
@@ -165,6 +168,10 @@ public class ImportJobSheetValidationService {
                 jsonMapper, (String) record.get("mapping_json"));
 
         Map<String, String> columns = mapping.columns();
+        Map<String, Object> contractColumns = new LinkedHashMap<>(columns);
+        if (!mapping.components().isEmpty()) contractColumns.put("componentColumns", mapping.components());
+        ImportContract.requireVersion(mapping.option("contractVersion"));
+        ImportContract.validate(confirmedType, contractColumns, mapping.options());
 
         if ("EMPLOYEE_MASTER_AND_COMPONENTS".equals(confirmedType)) {
             return validateSupplementaryRows(
@@ -201,7 +208,7 @@ public class ImportJobSheetValidationService {
             );
         }
 
-        for (String required : List.of("componentCode", "amount")) {
+        for (String required : mapping.layout().equals("WIDE") ? List.<String>of() : List.of("componentCode", "amount")) {
             if (!columns.containsKey(required)) {
                 throw badRequest(
                         "Required column mapping is missing: " + required
@@ -214,13 +221,6 @@ public class ImportJobSheetValidationService {
             throw badRequest(
                     "Map an effectiveFrom column or set a default "
                             + "effective date before validation."
-            );
-        }
-
-        if (!"LONG".equals(mapping.layout())) {
-            throw badRequest(
-                    "This validator currently supports LONG salary-entitlement "
-                            + "layout. Wide-layout validation will be added separately."
             );
         }
 
@@ -270,7 +270,7 @@ public class ImportJobSheetValidationService {
         DataFormatter formatter = new DataFormatter();
         List<RowData> rows;
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
 
             if (sheetIndex >= workbook.getNumberOfSheets()) {
                 throw badRequest("Worksheet index does not exist.");
@@ -296,7 +296,8 @@ public class ImportJobSheetValidationService {
                     columnIndexes,
                     columns,
                     formatter,
-                    defaultEffectiveFrom
+                    defaultEffectiveFrom,
+                    mapping.components()
             );
 
         } catch (ResponseStatusException ex) {
@@ -336,6 +337,9 @@ public class ImportJobSheetValidationService {
 
         // Duplicate entitlement keys inside the same upload are errors.
         markFileDuplicates(rows);
+        List<DivisionMatcher.Candidate> divisions = loadDivisions();
+        for (RowData row : rows) validateSupplementaryDivision(row, columns, divisions);
+        if (mapping.layout().equals("WIDE")) reconcileWide(rows, components);
 
         // Do not silently overwrite existing effective-dated entitlements.
         Map<EmployeeComponentKey, List<ExistingInterval>> existingValues =
@@ -347,6 +351,31 @@ public class ImportJobSheetValidationService {
                 jobId, sheetIndex, sheetId, sheetName, user.getUserId(),
                 rows, List.of(), confirmedType, components
         );
+    }
+
+    private void reconcileWide(List<RowData> rows, Map<String, ComponentRecord> components) {
+        Map<Integer, List<RowData>> bySource = new LinkedHashMap<>();
+        for (RowData row : rows) bySource.computeIfAbsent(row.rowNumber, key -> new ArrayList<>()).add(row);
+        for (var group : bySource.values()) {
+            BigDecimal earnings = BigDecimal.ZERO, deductions = BigDecimal.ZERO;
+            for (RowData row : group) {
+                for (var entry : row.componentAmounts.entrySet()) {
+                    var component = resolveComponent(components, entry.getKey());
+                    if (component == null) continue;
+                    if ("EARNING".equals(component.category())) earnings = earnings.add(entry.getValue());
+                    else deductions = deductions.add(entry.getValue());
+                }
+                if (row.component == null || row.amount == null) continue;
+                if ("EARNING".equals(row.component.category())) earnings = earnings.add(row.amount);
+                else deductions = deductions.add(row.amount);
+            }
+            RowData first = group.get(0);
+            if ((first.gross != null && first.gross.compareTo(earnings) != 0)
+                    || (first.totalDeductions != null && first.totalDeductions.compareTo(deductions) != 0)
+                    || (first.net != null && first.net.compareTo(earnings.subtract(deductions)) != 0)) {
+                addIssue(first, "ERROR", "gross/net", "TOTALS_MISMATCH", "Source totals do not reconcile with the mapped component amounts.");
+            }
+        }
     }
 
     /**
@@ -364,7 +393,9 @@ public class ImportJobSheetValidationService {
                     warning_rows = COALESCE(agg.warning_rows, 0),
                     status = CASE
                         WHEN agg.has_errors THEN 'HAS_ERRORS'
-                        WHEN agg.sheet_count = 0 THEN 'UPLOADED'
+                        WHEN agg.sheet_count = 0
+                             AND j.status IN ('UPLOADED', 'VALIDATING')
+                            THEN 'UPLOADED'
                         WHEN agg.pending = 0 THEN 'VALIDATED'
                         ELSE j.status
                     END,
@@ -393,7 +424,8 @@ public class ImportJobSheetValidationService {
                 ) agg
                 WHERE j.id = ?
                   AND j.status IN (
-                      'UPLOADED', 'VALIDATING', 'VALIDATED', 'HAS_ERRORS'
+                      'UPLOADED', 'VALIDATING', 'VALIDATED', 'HAS_ERRORS',
+                      'AWAITING_APPROVAL', 'APPROVED', 'REJECTED', 'REOPENED'
                   )
                 """,
                 jobId,
@@ -406,8 +438,12 @@ public class ImportJobSheetValidationService {
             Map<String, Integer> columnIndexes,
             Map<String, String> columns,
             DataFormatter formatter,
-            LocalDate defaultEffectiveFrom
+            LocalDate defaultEffectiveFrom,
+            Map<String, String> componentColumns
     ) {
+
+        columnIndexes = new HashMap<>(columnIndexes);
+        columns = new HashMap<>(columns);
 
         List<RowData> rows = new ArrayList<>();
 
@@ -421,6 +457,12 @@ public class ImportJobSheetValidationService {
                 continue;
             }
 
+            int before = rows.size();
+            var amountColumns = componentColumns.isEmpty()
+                    ? java.util.Collections.singletonMap("", columns.get("amount")) : componentColumns;
+            for (var componentColumn : amountColumns.entrySet()) {
+                Integer amountIndex = columnIndexes.get(componentColumn.getValue());
+                if (!componentColumns.isEmpty() && (amountIndex == null || row.getCell(amountIndex) == null || row.getCell(amountIndex).getCellType() == CellType.BLANK || (row.getCell(amountIndex).getCellType() != CellType.FORMULA && formatter.formatCellValue(row.getCell(amountIndex)).isBlank()))) continue;
             RowData data = new RowData(index + 1);
 
             data.employeeCode = readText(
@@ -488,11 +530,16 @@ public class ImportJobSheetValidationService {
                     formatter, data
             );
 
-            data.amount = readAmount(
-                    row,
-                    columnIndexes.get(columns.get("amount")),
-                    data
-            );
+            if (!componentColumns.isEmpty()) data.componentCode = componentColumn.getKey();
+            data.amount = readAmount(row, amountIndex, data);
+            data.divisionName = readText(row, columnIndexes, columns, "division", formatter, data);
+            data.sourceDivisionId = readText(row, columnIndexes, columns, "divisionId", formatter, data);
+            data.effectiveTo = readOptionalDate(row, columnIndexes.get(columns.get("effectiveTo")), "effectiveTo", data);
+            if (!componentColumns.isEmpty()) {
+                data.gross = readOptionalAmount(row, columnIndexes.get(columns.get("gross")), "gross", data);
+                data.totalDeductions = readOptionalAmount(row, columnIndexes.get(columns.get("totalDeductions")), "totalDeductions", data);
+                data.net = readOptionalAmount(row, columnIndexes.get(columns.get("net")), "net", data);
+            }
 
             data.effectiveFrom = readDate(
                     row,
@@ -501,7 +548,14 @@ public class ImportJobSheetValidationService {
                     data
             );
 
+            validateEffectiveWindow(data);
             rows.add(data);
+            }
+            if (rows.size() == before) {
+                RowData empty = new RowData(index + 1);
+                addIssue(empty, "ERROR", "componentColumns", "NO_COMPONENT_AMOUNTS", "At least one mapped component amount is required.");
+                rows.add(empty);
+            }
         }
 
         return rows;
@@ -842,7 +896,7 @@ public class ImportJobSheetValidationService {
                     (rs, rowNum) -> mapEmployee(rs),
                     chunk.toArray()
             )) {
-                byCode.put(normalize(employee.employeeCode()), employee);
+                indexEmployee(byCode, normalize(employee.employeeCode()), employee);
             }
         }
     }
@@ -865,7 +919,7 @@ public class ImportJobSheetValidationService {
                     (rs, rowNum) -> mapEmployee(rs),
                     chunk.toArray()
             )) {
-                byHrms.put(normalize(employee.hrmsId()), employee);
+                indexEmployee(byHrms, normalize(employee.hrmsId()), employee);
             }
         }
     }
@@ -945,13 +999,16 @@ public class ImportJobSheetValidationService {
                 }
 
                 for (IdentityMatch match : found) {
-                    byIdentity.put(
-                            type + ":" + normalizeIdentity(type, match.value()),
-                            match.employee()
-                    );
+                    indexEmployee(byIdentity,
+                            type + ":" + normalizeIdentity(type, match.value()), match.employee());
                 }
             }
         }
+    }
+
+    private static void indexEmployee(Map<String, EmployeeRecord> index, String key, EmployeeRecord employee) {
+        if (!index.containsKey(key)) index.put(key, employee);
+        else if (index.get(key) == null || index.get(key).id() != employee.id()) index.put(key, null);
     }
 
     private static EmployeeRecord mapEmployee(ResultSet rs)
@@ -992,7 +1049,7 @@ public class ImportJobSheetValidationService {
                 """
                 SELECT id, component_code, component_name, category
                 FROM public.salary_components
-                WHERE (? = false OR status = 'ACTIVE')
+                WHERE (? = false OR status = 'ACTIVE') AND calculation_type <> 'SUMMARY'
                 """,
                 (rs, rowNum) -> new ComponentRecord(
                         rs.getLong("id"),
@@ -1095,23 +1152,8 @@ public class ImportJobSheetValidationService {
                     );
                 }
 
-                if (columns.containsKey("category")) {
-
-                    if (!notBlank(row.category)) {
-                        addIssue(
-                                row, "ERROR", "category",
-                                "CATEGORY_REQUIRED",
-                                "Component category is required."
-                        );
-                    } else if (!normalize(row.category).equals(
-                            normalize(row.component.category()))) {
-
-                        addIssue(
-                                row, "ERROR", "category",
-                                "COMPONENT_CATEGORY_MISMATCH",
-                                "Uploaded category does not match the active component catalog."
-                        );
-                    }
+                if (notBlank(row.category) && !normalize(row.category).equals(normalize(row.component.category()))) {
+                    addIssue(row, "ERROR", "category", "COMPONENT_CATEGORY_MISMATCH", "Uploaded category does not match the active component catalog.");
                 }
             }
         }
@@ -1253,12 +1295,8 @@ public class ImportJobSheetValidationService {
 
             for (ExistingInterval interval : intervals) {
 
-                boolean startsBeforeOrOn =
-                        !row.effectiveFrom.isBefore(interval.from());
-
-                boolean endsAfterOrOn =
-                        interval.to() == null
-                        || !row.effectiveFrom.isAfter(interval.to());
+                boolean startsBeforeOrOn = row.effectiveTo == null || !row.effectiveTo.isBefore(interval.from());
+                boolean endsAfterOrOn = interval.to() == null || !row.effectiveFrom.isAfter(interval.to());
 
                 if (startsBeforeOrOn && endsAfterOrOn) {
 
@@ -1362,6 +1400,17 @@ public class ImportJobSheetValidationService {
         String code = normalizedOrNull(row.employeeCode);
         String hrms = normalizedOrNull(row.hrmsId);
         List<IdentityRef> identities = row.identityRefs();
+        boolean ambiguous = (code != null && byCode.containsKey(code) && byCode.get(code) == null)
+                || (hrms != null && byHrms.containsKey(hrms) && byHrms.get(hrms) == null);
+        for (IdentityRef ref : identities) {
+            String key = ref.type() + ":" + normalizeIdentity(ref.type(), ref.value());
+            ambiguous |= byIdentity.containsKey(key) && byIdentity.get(key) == null;
+        }
+        if (ambiguous) {
+            addIssue(row, "ERROR", "employeeIdentifier", "EMPLOYEE_IDENTIFIER_AMBIGUOUS",
+                    "An identifier matches multiple employees. Supply a unique employee reference.");
+            return;
+        }
 
         EmployeeRecord codeMatch = code == null ? null : byCode.get(code);
         EmployeeRecord hrmsMatch = hrms == null ? null : byHrms.get(hrms);
@@ -1426,6 +1475,11 @@ public class ImportJobSheetValidationService {
             return;
         }
 
+        if ((code != null && !code.equals(normalizedOrNull(match.employeeCode())))
+                || (hrms != null && !hrms.equals(normalizedOrNull(match.hrmsId())))) {
+            addIssue(row, "ERROR", "employeeIdentifier", "EMPLOYEE_IDENTITY_MISMATCH", "Every supplied primary identifier must refer to the same employee.");
+            return;
+        }
         row.employee = match;
 
         if (row.employee != null
@@ -1451,6 +1505,66 @@ public class ImportJobSheetValidationService {
      * salary_revision_batches/salary_revisions as DRAFT only; it never touches
      * employee_salary_values and never recalculates payroll.
      */
+    private static final String EMPLOYEES_AND_MONTHLY_PAYROLL =
+            "EMPLOYEES_AND_MONTHLY_PAYROLL";
+
+    private static boolean isCombinedMaster(String type) {
+        return "EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)
+                || EMPLOYEES_AND_MONTHLY_PAYROLL.equals(type);
+    }
+
+    private static boolean isMasterImport(String type) {
+        return "EMPLOYEE_MASTER".equals(type) || isCombinedMaster(type);
+    }
+
+    private record PayrollPeriod(long id, LocalDate startDate, String label) {
+    }
+
+    private PayrollPeriod requireOpenPayrollPeriod(String rawId) {
+        if (rawId == null || rawId.isBlank()) {
+            throw badRequest("Choose the open payroll period before validation.");
+        }
+
+        long id;
+
+        try {
+            id = Long.parseLong(rawId.trim());
+        } catch (NumberFormatException ex) {
+            throw badRequest("The selected payroll period is invalid.");
+        }
+
+        List<Map<String, Object>> records = jdbcTemplate.queryForList(
+                """
+                SELECT period_year, period_month, period_start, status
+                FROM public.payroll_periods
+                WHERE id = ?
+                """,
+                id
+        );
+
+        if (records.isEmpty()) {
+            throw badRequest("The selected payroll period was not found.");
+        }
+
+        Map<String, Object> record = records.get(0);
+
+        if (!"OPEN".equals(record.get("status"))) {
+            throw badRequest("The selected payroll period is not open.");
+        }
+
+        Object start = record.get("period_start");
+        LocalDate startDate = start instanceof java.sql.Date date
+                ? date.toLocalDate()
+                : LocalDate.parse(start.toString());
+        String label = String.format(
+                "%04d-%02d",
+                ((Number) record.get("period_year")).intValue(),
+                ((Number) record.get("period_month")).intValue()
+        );
+
+        return new PayrollPeriod(id, startDate, label);
+    }
+
     private ImportJobSheetValidationResponse validateSupplementaryRows(
             long jobId,
             int sheetIndex,
@@ -1462,7 +1576,10 @@ public class ImportJobSheetValidationService {
 
         Map<String, String> columns = mapping.columns();
 
-        if (!columns.containsKey("employeeCode")
+        boolean combinedMaster = isCombinedMaster(type);
+        boolean monthlyPayroll = EMPLOYEES_AND_MONTHLY_PAYROLL.equals(type);
+
+        if (!isMasterImport(type) && !columns.containsKey("employeeCode")
                 && !columns.containsKey("hrmsId")
                 && !hasAnyIdentityColumn(columns)) {
             throw badRequest(
@@ -1472,9 +1589,10 @@ public class ImportJobSheetValidationService {
             );
         }
 
-        if ("EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)
+        if (combinedMaster
                 && !columns.containsKey("division")
-                && !columns.containsKey("divisionId")) {
+                && !columns.containsKey("divisionId")
+                && mapping.option("divisionDefault") == null) {
             throw badRequest(
                     "Map division or divisionId for employee master + components.");
         }
@@ -1499,8 +1617,7 @@ public class ImportJobSheetValidationService {
             }
         }
 
-        if (!mapping.components().isEmpty()
-                && !"EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)) {
+        if (!mapping.components().isEmpty() && !combinedMaster) {
             throw badRequest(
                     "Wide component layout is not supported for " + type
                             + " yet. Map componentCode and amount instead."
@@ -1519,19 +1636,41 @@ public class ImportJobSheetValidationService {
             }
         }
 
-        if ("EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)) {
+        if (monthlyPayroll) {
+            defaultEffectiveFrom =
+                    requireOpenPayrollPeriod(mapping.option("payrollPeriodId"))
+                            .startDate();
+        }
+
+        if (combinedMaster) {
             boolean wideLayout = !mapping.components().isEmpty();
             if (!wideLayout && (!columns.containsKey("componentCode")
                     || !columns.containsKey("amount"))) {
                 throw badRequest(
                         "Map componentCode and amount, or map wide component columns, "
-                                + "for employee master + components.");
+                                + "for " + (monthlyPayroll
+                                ? "employees + monthly payroll."
+                                : "employee master + components."));
             }
-            if (!columns.containsKey("effectiveFrom")
+            if (!monthlyPayroll && !columns.containsKey("effectiveFrom")
                     && defaultEffectiveFrom == null) {
                 throw badRequest(
                         "Map an effectiveFrom column or set a default effective "
                                 + "date before validating employee master + components.");
+            }
+        }
+
+        if (monthlyPayroll) {
+            boolean grossMapped = columns.containsKey("gross");
+            boolean deductionsMapped = columns.containsKey("totalDeductions");
+            boolean netMapped = columns.containsKey("net");
+
+            if ((grossMapped || deductionsMapped || netMapped)
+                    && !(grossMapped && deductionsMapped && netMapped)) {
+                throw badRequest(
+                        "Map gross, totalDeductions and net together, or "
+                                + "leave all three unmapped."
+                );
             }
         }
 
@@ -1576,7 +1715,7 @@ public class ImportJobSheetValidationService {
         DataFormatter formatter = new DataFormatter();
         List<RowData> rows = new ArrayList<>();
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
 
             if (sheetIndex >= workbook.getNumberOfSheets()) {
                 throw badRequest("Worksheet index does not exist.");
@@ -1649,17 +1788,12 @@ public class ImportJobSheetValidationService {
         List<DivisionMatcher.Candidate> divisions = loadDivisions();
 
         boolean wideComponents =
-                "EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)
-                        && !mapping.components().isEmpty();
+                combinedMaster && !mapping.components().isEmpty();
 
         for (RowData row : rows) {
-            boolean masterRow = "EMPLOYEE_MASTER".equals(type)
-                    || "EMPLOYEE_MASTER_AND_COMPONENTS".equals(type);
+            boolean masterRow = isMasterImport(type);
 
-            boolean tempIdRow = "EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)
-                    && !notBlank(row.employeeCode)
-                    && !notBlank(row.hrmsId)
-                    && row.identityRefs().isEmpty();
+            boolean tempIdRow = masterRow && !notBlank(row.employeeCode) && !notBlank(row.hrmsId) && row.identityRefs().isEmpty();
 
             if (tempIdRow) {
                 row.tempIdAssigned = true;
@@ -1672,12 +1806,18 @@ public class ImportJobSheetValidationService {
                 );
             }
 
+            if (masterRow && !notBlank(row.divisionName)) row.divisionName = mapping.option("divisionDefault");
+
             resolveEmployeeReference(
                     row, employeesByCode, employeesByHrms, employeesByIdentity,
                     masterRow ? "WARNING" : "ERROR",
                     tempIdRow
             );
 
+            if (masterRow && row.employee == null && !notBlank(row.hrmsId) && !row.tempIdAssigned) {
+                row.tempIdAssigned = true;
+                addIssue(row, "WARNING", "hrmsId", "TEMP_ID_ASSIGNED", "Missing HRMS ID: a unique server-generated T-#### ID will be allocated only at commit.");
+            }
             if (masterRow && row.employee != null) {
                 addIssue(
                         row, "WARNING", "employeeIdentifier",
@@ -1697,7 +1837,7 @@ public class ImportJobSheetValidationService {
                 }
 
                 if (!columns.containsKey("division")
-                        && !columns.containsKey("divisionId")) {
+                        && !columns.containsKey("divisionId") && mapping.option("divisionDefault") == null) {
                     addIssue(
                             row, "ERROR", "division",
                             "DIVISION_MAPPING_REQUIRED",
@@ -1754,22 +1894,23 @@ public class ImportJobSheetValidationService {
                 }
             }
 
-            if (!"EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)
-                    || row.employee == null) {
-                validateSupplementaryDivision(row, columns, divisions);
-            }
+            validateSupplementaryDivision(row, columns, divisions);
         }
+
+        if (wideComponents) reconcileWide(rows, components);
 
         if ("EMPLOYEE_MASTER".equals(type)) {
             markEmployeeMasterDuplicates(rows, true);
-        } else if ("EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)) {
+        } else if (combinedMaster) {
             if (wideComponents) {
                 markEmployeeMasterDuplicates(rows, true);
             } else {
                 markEmployeeMasterDuplicates(rows, false);
 
-                checkCombinedExistingValues(
-                        rows, loadExistingIntervals(rows));
+                if (!monthlyPayroll) {
+                    checkCombinedExistingValues(
+                            rows, loadExistingIntervals(rows));
+                }
             }
         } else if ("PAYROLL_HISTORY".equals(type)) {
             markHistoryDuplicates(rows);
@@ -1796,6 +1937,9 @@ public class ImportJobSheetValidationService {
     ) {
 
         RowData data = new RowData(rowNumber);
+        data.gross = readOptionalAmount(row, columnIndexes.get(columns.get("gross")), "gross", data);
+        data.totalDeductions = readOptionalAmount(row, columnIndexes.get(columns.get("totalDeductions")), "totalDeductions", data);
+        data.net = readOptionalAmount(row, columnIndexes.get(columns.get("net")), "net", data);
 
         data.employeeCode = readText(
                 row, columnIndexes, columns, "employeeCode", formatter, data);
@@ -1818,8 +1962,7 @@ public class ImportJobSheetValidationService {
         data.employeeName = readText(
                 row, columnIndexes, columns, "employeeName", formatter, data);
 
-        if ("EMPLOYEE_MASTER".equals(type)
-                || "EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)) {
+        if (isMasterImport(type)) {
             data.divisionName = readText(
                     row, columnIndexes, columns, "division", formatter, data);
             data.sourceDivisionId = readText(
@@ -1931,7 +2074,7 @@ public class ImportJobSheetValidationService {
         }
 
         if ("SALARY_REVISIONS".equals(type)
-                || "EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)) {
+                || isCombinedMaster(type)) {
             data.amount = readOptionalAmount(
                     row, columnIndexes.get(columns.get("amount")),
                     "amount", data);
@@ -1944,6 +2087,16 @@ public class ImportJobSheetValidationService {
                         "COMPONENT_AMOUNT_SKIPPED",
                         "Amount is blank, so this salary component will not "
                                 + "be imported."
+                );
+            }
+
+            if (EMPLOYEES_AND_MONTHLY_PAYROLL.equals(type)
+                    && columns.containsKey("amount")
+                    && data.amount == null) {
+                addIssue(
+                        data, "ERROR", "amount", "AMOUNT_REQUIRED",
+                        "A salary component amount is required for this "
+                                + "payroll row."
                 );
             }
         } else {
@@ -2023,7 +2176,7 @@ public class ImportJobSheetValidationService {
             );
         }
 
-        if ("EMPLOYEE_MASTER_AND_COMPONENTS".equals(type)) {
+        if (isCombinedMaster(type)) {
             data.effectiveFrom = readDate(
                     row,
                     columnIndexes.get(columns.get("effectiveFrom")),
@@ -2207,7 +2360,7 @@ public class ImportJobSheetValidationService {
     ) {
         String divisionName = normalizedOrNull(row.divisionName);
 
-        if (columns.containsKey("division") && divisionName != null) {
+        if (divisionName != null) {
             validateDivisionReference(
                     row, "division", divisions, divisionName);
         }
@@ -2227,6 +2380,13 @@ public class ImportJobSheetValidationService {
     ) {
         DivisionMatcher.Resolution resolution =
                 DivisionMatcher.resolve(divisions, reference);
+        if (resolution.matched() && row.employee != null && resolution.id() != row.employee.divisionId()) {
+            addIssue(row, "ERROR", field, "EMPLOYEE_DIVISION_MISMATCH", "Division reference does not match the resolved employee.");
+        }
+        if (resolution.matched() && row.resolvedDivisionId != null && resolution.id() != row.resolvedDivisionId) {
+            addIssue(row, "ERROR", field, "CONFLICTING_DIVISION_REFERENCES", "Supplied Division references resolve to different Divisions.");
+        }
+        if (resolution.matched()) row.resolvedDivisionId = resolution.id();
 
         if (resolution.ambiguous()) {
             addIssue(
@@ -2246,7 +2406,7 @@ public class ImportJobSheetValidationService {
 
     private List<DivisionMatcher.Candidate> loadDivisions() {
         return jdbcTemplate.query(
-                "SELECT id, name, code FROM public.divisions",
+                "SELECT id, name, code FROM public.divisions WHERE app.can_access_division(id)",
                 (rs, rowNum) -> new DivisionMatcher.Candidate(
                         rs.getLong("id"),
                         rs.getString("name"),
@@ -2260,8 +2420,19 @@ public class ImportJobSheetValidationService {
             boolean employeeLevel
     ) {
         Map<String, RowData> firstByKey = new LinkedHashMap<>();
+        Map<String, RowData> firstIdentity = new LinkedHashMap<>();
 
         for (RowData row : rows) {
+            if (employeeLevel) {
+                List<String> references = new ArrayList<>();
+                if (notBlank(row.employeeCode)) references.add("CODE:" + normalize(row.employeeCode));
+                if (notBlank(row.hrmsId)) references.add("HRMS:" + normalize(row.hrmsId));
+                if (references.isEmpty()) references.add("TEMP:" + normalize(row.employeeName) + ":" + row.resolvedDivisionId);
+                for (String reference : references) {
+                    RowData first = firstIdentity.putIfAbsent(reference, row);
+                    if (first != null) addIssue(row, "ERROR", "employeeIdentifier", "DUPLICATE_EMPLOYEE_ROW", "A supplied identifier or unnamed registration is duplicated in this upload.");
+                }
+            }
             String code = normalizedOrNull(row.employeeCode);
             String hrms = normalizedOrNull(row.hrmsId);
             String key = code != null
@@ -2502,7 +2673,7 @@ public class ImportJobSheetValidationService {
         String message = switch (type) {
             case "EMPLOYEE_MASTER" -> "Existing employees are matched and "
                     + "skipped. Missing employees will be created on approval.";
-            case "EMPLOYEE_MASTER_AND_COMPONENTS" ->
+            case "EMPLOYEE_MASTER_AND_COMPONENTS", "EMPLOYEES_AND_MONTHLY_PAYROLL" ->
                     "Existing employees are matched and skipped; missing "
                             + "employees will be created on approval. Only "
                             + "supplied salary amounts are imported.";
@@ -2566,7 +2737,7 @@ public class ImportJobSheetValidationService {
 
         saveIssues(sheetId, allIssues);
 
-        int totalRows = rows.size();
+        int totalRows = (int) rows.stream().map(row -> row.rowNumber).distinct().count();
         int validRows = totalRows - errorRows.size();
         int errorCount = errorRows.size();
         int warningCount = warningRows.size();
@@ -2576,7 +2747,7 @@ public class ImportJobSheetValidationService {
         LocalDate periodEnd = null;
 
         for (RowData row : rows) {
-            if (row.hasErrors()) {
+            if (errorRows.contains(row.rowNumber)) {
                 continue;
             }
 
@@ -2599,7 +2770,7 @@ public class ImportJobSheetValidationService {
                         ? rowPeriod : periodEnd;
             }
 
-            if ("EMPLOYEE_MASTER_AND_COMPONENTS".equals(importType)) {
+            if (isCombinedMaster(importType)) {
                 for (Map.Entry<String, BigDecimal> entry
                         : row.componentAmounts.entrySet()) {
                     ComponentRecord component =
@@ -2633,7 +2804,7 @@ public class ImportJobSheetValidationService {
         summary.put("errorRows", errorCount);
         summary.put("warningRows", warningCount);
         summary.put("tempIdRows", tempIdRows);
-        summary.put("validationVersion", 1);
+        summary.put("validationVersion", ImportContract.version());
         summary.put("earningsTotal", totals.earnings);
         summary.put("deductionsTotal", totals.deductions);
         summary.put("basicPayTotal", totals.basicPay);
@@ -2932,6 +3103,7 @@ public class ImportJobSheetValidationService {
         private BigDecimal amount;
         private LocalDate effectiveFrom;
         private LocalDate effectiveTo;
+        private Long resolvedDivisionId;
         private final Map<String, BigDecimal> componentAmounts =
                 new LinkedHashMap<>();
 

@@ -15,3 +15,5 @@ dist-ssr/
 /schema_check.txt
 /backend/startup-error.txt
 /patch_ssga_validation_access*.ps1
+
+__pycache__/

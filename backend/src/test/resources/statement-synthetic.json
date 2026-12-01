@@ -1,0 +1,11 @@
+{
+  "template_version": "SSGA-STMT-v1",
+  "batch_id": 11,
+  "period": {"label": "2026-10", "year": 2026, "month": 10},
+  "employee": {"id": 4, "hrms_id": "SYNTHETIC-001", "name": "Synthetic Employee"},
+  "division": {"id": 2, "name": "Synthetic Division"},
+  "earnings": [{"code": "BASIC", "name": "Basic", "category": "EARNING", "amount": 1000.10}],
+  "deductions": [{"code": "OTHER", "name": "Other", "category": "DEDUCTION", "amount": 100.05}],
+  "transaction": {"id": 101, "gross_salary": 1000.10, "total_deductions": 100.05, "net_salary": 900.05},
+  "totals": {"gross": 1000.10, "deductions": 100.05, "net": 900.05}
+}

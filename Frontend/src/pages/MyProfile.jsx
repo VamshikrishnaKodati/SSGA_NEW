@@ -148,8 +148,8 @@ export default function MyProfile({ user, ability, onSessionExpired }) {
                     <button
                       type="button"
                       className="btn ghost sm"
-                      disabled={!ability.has('statement.download')}
-                      title={ability.has('statement.download') ? 'Download PDF' : 'Your role cannot download statements'}
+                      disabled={!ability.hasAny('statement.download', 'payslip.view_self')}
+                      title={ability.hasAny('statement.download', 'payslip.view_self') ? 'Download PDF' : 'Your role cannot download statements'}
                       onClick={() => download(row)}
                     >
                       <Icon name="down" size={13} /> PDF

@@ -4,6 +4,9 @@ import java.util.List;
 import java.util.Objects;
 
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.CacheControl;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -39,6 +42,7 @@ public class AuthController {
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
     private final boolean devMode;
+    private final CsrfTokenRepository csrfTokenRepository;
 
     public AuthController(
             AuthenticationManager authenticationManager,
@@ -46,6 +50,7 @@ public class AuthController {
             ActiveRoleAssignmentService roleAssignmentService,
             JdbcTemplate jdbcTemplate,
             PasswordEncoder passwordEncoder,
+            CsrfTokenRepository csrfTokenRepository,
             @Value("${ssga.auth.dev-mode:false}") boolean devMode
     ) {
 
@@ -55,6 +60,12 @@ public class AuthController {
         this.jdbcTemplate = jdbcTemplate;
         this.passwordEncoder = passwordEncoder;
         this.devMode = devMode;
+        this.csrfTokenRepository = csrfTokenRepository;
+    }
+
+    @GetMapping("/csrf")
+    public ResponseEntity<CsrfToken> csrf(CsrfToken token) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(token);
     }
 
     @PostMapping("/login")
@@ -75,6 +86,7 @@ public class AuthController {
             // Create session and protect against session fixation
             httpRequest.getSession(true);
             httpRequest.changeSessionId();
+            csrfTokenRepository.saveToken(null, httpRequest, httpResponse);
 
             // Create authenticated security context
             SecurityContext context =
@@ -334,6 +346,7 @@ public class AuthController {
         context.setAuthentication(activeAuthentication);
         SecurityContextHolder.setContext(context);
         securityContextRepository.saveContext(context, httpRequest, httpResponse);
+        csrfTokenRepository.saveToken(null, httpRequest, httpResponse);
 
         return ResponseEntity.ok(response((SsgaPrincipal) activeAuthentication.getPrincipal()));
     }

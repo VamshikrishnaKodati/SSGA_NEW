@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
 import {
+  adminUserApi,
+  adminRoleApi,
   auditApi,
   divisionApi,
   employeeApi,
@@ -16,9 +17,12 @@ import {
   humanizeStatus,
 } from '../lib/format.js'
 import { canonicalRole, ROLES } from '../lib/permissions.js'
+import { useLoader } from '../lib/useLoader.js'
+import { assignmentScope, payrollQueue } from '../lib/dashboardWork.js'
 import {
   Alert,
   EmptyState,
+  ErrorState,
   Icon,
   Kpi,
   LoadingState,
@@ -26,10 +30,12 @@ import {
   StatusChip,
 } from '../components/ui.jsx'
 import AdminDashboardAnalytics from './AdminDashboardAnalytics.jsx'
+import DashboardWorkQueues from './DashboardWorkQueues.jsx'
 
 const DASHBOARDS = {
   [ROLES.SYSTEM_ADMIN]: SystemAdminDashboard,
   [ROLES.ORG_ADMIN]: OrganizationAdminDashboard,
+  [ROLES.HR_ADMIN]: OrganizationAdminDashboard,
   [ROLES.WING_ADMIN]: WingAdminDashboard,
   [ROLES.DIVISION_ADMIN]: DivisionAdminDashboard,
   [ROLES.PAYROLL_OPERATOR]: PayrollOperatorDashboard,
@@ -37,14 +43,11 @@ const DASHBOARDS = {
   [ROLES.REPORT_USER]: ReportUserDashboard,
   [ROLES.EMPLOYEE_SELF]: EmployeeDashboard,
   [ROLES.AUDITOR]: AuditorDashboard,
-  [ROLES.PAYROLL_FINALIZER]: PayrollFinalizerDashboard,
+  [ROLES.PAYROLL_FINALIZER]: WorkflowDashboard,
 }
 
 function useRoleDashboardData(ability, onSessionExpired) {
-  const [state, setState] = useState({ loading: true, data: {}, errors: [] })
-
-  useEffect(() => {
-    let active = true
+  const resource = useLoader(async () => {
     const requests = []
     const workflowRead = ability.hasAny(
       'payroll.view',
@@ -82,34 +85,34 @@ function useRoleDashboardData(ability, onSessionExpired) {
     )
     add('audit', ability.has('audit.view'), () => auditApi.list({ limit: 5, offset: 0 }))
     add('health', ability.hasRole(ROLES.SYSTEM_ADMIN), () => systemApi.health())
+    const admin = ability.hasRole(ROLES.SYSTEM_ADMIN)
+    add('activeAccounts', admin && ability.hasAny('user.manage', 'user.view', 'role.assign'), () => adminUserApi.list({ active: true, limit: 1 }))
+    add('inactiveAccounts', admin && ability.hasAny('user.manage', 'user.view', 'role.assign'), () => adminUserApi.list({ active: false, limit: 1 }))
+    add('roles', admin && ability.hasAny('role.view', 'role.assign'), () => adminRoleApi.list())
+    add('accessChanges', admin && ability.has('audit.view'), async () => {
+      const results = await Promise.all(['USER', 'ROLE'].map(module => auditApi.list({ module, limit: 5, offset: 0 })))
+      return results.flatMap(result => result.events).sort((a, b) => String(b.occurredAt).localeCompare(String(a.occurredAt))).slice(0, 5)
+    })
 
-    Promise.allSettled(requests.map(([, load]) => load()))
-      .then((results) => {
-        const data = {}
-        const errors = []
-        results.forEach((result, index) => {
-          if (result.status === 'fulfilled') {
-            data[requests[index][0]] = result.value
-          } else {
-            if (
-              active
-              && result.reason?.status === 401
-              && onSessionExpired
-            ) {
-              onSessionExpired()
-            }
-            errors.push(friendlyError(result.reason))
-          }
-        })
-        if (active) setState({ loading: false, data, errors })
-      })
-
-    return () => {
-      active = false
-    }
-  }, [ability, onSessionExpired])
-
-  return state
+    const checkedAt = {}
+    const results = await Promise.allSettled(requests.map(async ([key, load]) => {
+      try { return await load() } finally { checkedAt[key] = new Date().toISOString() }
+    }))
+    const data = {}
+    const errors = []
+    const loadErrors = {}
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        data[requests[index][0]] = result.value
+      } else {
+        if (result.reason?.status === 401 && onSessionExpired) onSessionExpired()
+        errors.push(friendlyError(result.reason))
+        loadErrors[requests[index][0]] = friendlyError(result.reason)
+      }
+    })
+    return { ...data, loadErrors, checkedAt, errors }
+  }, [ability.authorities])
+  return { ...resource, data: resource.data || {}, errors: resource.data?.errors || [] }
 }
 
 export default function RoleDashboard({ user, ability, onNavigate, onSessionExpired }) {
@@ -144,19 +147,38 @@ export default function RoleDashboard({ user, ability, onNavigate, onSessionExpi
 
   return (
     <Dashboard
-      user={user}
+      user={{ ...user, activeAssignment: {
+        ...user.activeAssignment,
+        wingName: user.activeAssignment?.wingName || state.data.divisions?.find(division => division.id === user.activeAssignment?.divisionId)?.wingName,
+      } }}
       ability={ability}
       data={state.data}
       errors={state.errors}
       onNavigate={onNavigate}
+      onRetry={state.reload}
     />
   )
 }
 
-function DashboardFrame({ title, description, errors, metrics, links, children }) {
+function DashboardFrame({ user, ability, onNavigate, title, description, errors, metrics, links, children, linksFirst = false, primaryAction }) {
+  const work = <DashboardWorkQueues {...{ user, ability, onNavigate }} operator={canonicalRole(user.activeAssignment?.roleCode) === ROLES.PAYROLL_OPERATOR} />
+  const visibleMetrics = metrics.filter(metric => !metric.route || links.items.some(item => item.route === metric.route))
+  const action = primaryAction || {
+    [ROLES.SYSTEM_ADMIN]: { label: 'Manage users and access', route: 'access' },
+    [ROLES.ORG_ADMIN]: { label: 'Open Employee Master', route: 'employees' },
+    [ROLES.HR_ADMIN]: { label: 'Open Employee Master', route: 'employees' },
+    [ROLES.WING_ADMIN]: { label: 'Review division status', route: 'payroll' },
+    [ROLES.DIVISION_ADMIN]: { label: 'Review division payroll', route: 'payroll' },
+    [ROLES.PAYROLL_OPERATOR]: { label: 'Start import', route: 'imports' },
+    [ROLES.APPROVING_AUTHORITY]: { label: 'Review next item', route: 'approvals' },
+    [ROLES.REPORT_USER]: { label: 'Run report', route: 'reports' },
+    [ROLES.EMPLOYEE_SELF]: { label: 'View my statement', route: 'statements' },
+    [ROLES.AUDITOR]: { label: 'Search audit trail', route: 'audit' },
+  }[canonicalRole(user.activeAssignment?.roleCode)]
   return (
     <>
-      <PageHeader title={title} subtitle={description} />
+      <PageHeader title={title} subtitle={description} actions={action && links.items.some(item => item.route === action.route) && <button className="btn" type="button" onClick={() => onNavigate(action.route)}>{action.label}</button>} />
+      <p className="dashboard-assignment" aria-label="Dashboard active role and scope">{user.activeAssignment?.roleName} · {assignmentScope(user.activeAssignment)}</p>
 
       {errors.length > 0 && (
         <div className="section-gap">
@@ -166,9 +188,9 @@ function DashboardFrame({ title, description, errors, metrics, links, children }
         </div>
       )}
 
-      {metrics.length > 0 && (
+      {visibleMetrics.length > 0 && (
         <section className="kpi-strip role-dashboard-metrics" aria-label={`${title} summary`}>
-          {metrics.map((metric) => (
+          {visibleMetrics.map((metric) => (
             <Kpi
               key={metric.label}
               label={metric.label}
@@ -181,7 +203,7 @@ function DashboardFrame({ title, description, errors, metrics, links, children }
         </section>
       )}
 
-      {children}
+      {!linksFirst && <>{work}{children}</>}
 
       <section className="panel role-dashboard-links">
         <div className="panel-head">
@@ -214,6 +236,7 @@ function DashboardFrame({ title, description, errors, metrics, links, children }
           ))}
         </div>
       </section>
+      {linksFirst && <>{work}{children}</>}
     </>
   )
 }
@@ -242,24 +265,34 @@ function uniqueWingCount(divisions, employees) {
   ).size
 }
 
-function SystemAdminDashboard({ user, ability, data, errors, onNavigate }) {
-  const employees = data.employees || []
-  const scopeCount = (data.divisions || []).length
+function SystemAdminDashboard({ user, ability, data, errors, onNavigate, onRetry }) {
   const links = linkTools(onNavigate, ability, [
-    { route: 'access', label: 'User management', description: 'Review access assigned to this account', icon: 'shield', permissions: ['user.manage', 'scope.manage'] },
+    { route: 'access', label: 'User management', description: 'Manage users, role assignments and access', icon: 'shield', permissions: ['user.manage', 'user.view', 'user.create', 'user.update', 'scope.bind'] },
+    { route: 'roles', label: 'Role management', description: 'Review roles and their permissions', icon: 'layers', permissions: ['role.view', 'role.assign'] },
+    { route: 'audit', label: 'Audit trail', description: 'Search scoped audit events', icon: 'history', permissions: ['audit.view'] },
     { route: 'organization', label: 'Organization master', description: 'Maintain the organization hierarchy', icon: 'building', permissions: ['organization.view', 'wing.view', 'division.view'] },
     { route: 'salary-components', label: 'Salary components', description: 'Review salary components', icon: 'layers', permissions: ['salary.view'] },
-    { route: 'audit', label: 'Audit trail', description: 'Search scoped audit events', icon: 'history', permissions: ['audit.view'] },
     { route: 'reports', label: 'Reports', description: 'Review reports available to your role', icon: 'chart', permissions: ['report.view'] },
     { route: 'system', label: 'System health', description: 'Check service availability', icon: 'server', permissions: ['user.manage'] },
   ])
   return (
-    <DashboardFrame user={user} title="Administrator dashboard" description="System health and administration for your scope" errors={errors} links={links} metrics={[
-      { label: 'Employees in scope', value: formatNumber(employees.length), icon: 'users', route: 'employees' },
-      { label: 'Divisions in scope', value: formatNumber(scopeCount), icon: 'building', route: 'organization' },
-      { label: 'Service health', value: data.health ? 'Reachable' : 'Not checked', foot: data.health?.status || 'Latest status check', icon: 'server', route: 'system' },
+    <DashboardFrame linksFirst user={user} ability={ability} onNavigate={onNavigate} title="Administrator dashboard" description="System health and administration for your scope" errors={errors} links={links} metrics={[
+      { label: 'Service health', value: data.loadErrors.health ? 'Check failed' : data.health?.status || (data.health ? 'Reachable' : 'Not checked'), foot: data.checkedAt.health ? `Last checked ${formatDateTime(data.checkedAt.health)}` : 'No check recorded', icon: 'server', route: 'system' },
+      { label: 'Active accounts', value: formatNumber(data.activeAccounts?.total), icon: 'users', route: 'access' },
+      { label: 'Inactive accounts', value: formatNumber(data.inactiveAccounts?.total), icon: 'lock', route: 'access' },
+      { label: 'Roles available', value: data.roles ? formatNumber(data.roles.length) : 'Unavailable', icon: 'shield', route: 'roles' },
     ]}>
-      <AdminDashboardAnalytics data={data} ability={ability} />
+      <section className="panel section-gap" aria-label="Recent access changes">
+        <div className="panel-head"><h2>Recent access changes</h2><button type="button" className="btn ghost sm" onClick={onRetry}>Refresh dashboard</button></div>
+        <div className="panel-body">
+          {data.loadErrors.accessChanges ? <ErrorState title="Couldn’t load access changes" description={data.loadErrors.accessChanges} onRetry={onRetry} /> : data.accessChanges?.length ? (
+            <div className="audit-summary-list">{data.accessChanges.map(event => <div className="audit-summary-item" key={event.id}>
+              <strong>{humanizeStatus(event.action)}</strong><span>{event.username || `User #${event.userId}`} · {event.entityType} #{event.entityId}</span><time dateTime={event.occurredAt}>{formatDateTime(event.occurredAt)}</time>
+            </div>)}</div>
+          ) : <EmptyState title="No recent access changes" />}
+        </div>
+      </section>
+      <AdminDashboardAnalytics data={data} ability={ability} onNavigate={onNavigate} />
     </DashboardFrame>
   )
 }
@@ -307,13 +340,13 @@ function OrganizationAdminDashboard({ user, ability, data, errors, onNavigate })
   ])
 
   return (
-    <DashboardFrame user={user} title="Organization dashboard" description="Employee administration and payroll oversight for your organization" errors={errors} links={links} metrics={[
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Organization dashboard" description="Employee administration and payroll oversight for your organization" errors={errors} links={links} metrics={[
       { label: 'Total employees', value: formatNumber(employees.length), foot: 'Employees in your organization', icon: 'users', route: 'employees' },
       { label: 'Active employees', value: formatNumber(active), foot: employees.length ? `${Math.round((active / employees.length) * 100)}% of employees in scope` : 'No employee records in scope', icon: 'check', route: 'employees' },
       { label: 'Wings', value: formatNumber(wingCount), foot: wingCount ? 'Wings represented in your scope' : 'No wings in scope', icon: 'layers', route: 'organization' },
       { label: 'Divisions', value: formatNumber(divisions.length), foot: divisions.length ? 'Divisions in your organization' : 'No divisions in scope', icon: 'building', route: 'organization' },
     ]}>
-      <AdminDashboardAnalytics data={data} ability={ability} />
+      <AdminDashboardAnalytics data={data} ability={ability} onNavigate={onNavigate} />
       <section className="panel section-gap" aria-label="Payroll context">
         <div className="panel-head">
           <div>
@@ -371,13 +404,13 @@ function WingAdminDashboard({ user, ability, data, errors, onNavigate }) {
     { route: 'imports', label: 'Salary imports', description: 'Use authorized import workflows', icon: 'upload', permissions: ['salary.manage'] },
   ])
   return (
-    <DashboardFrame user={user} title="Wing dashboard" description="Employee and payroll overview for your assigned wing" errors={errors} links={links} metrics={[
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Wing dashboard" description="Employee and payroll overview for your assigned wing" errors={errors} links={links} metrics={[
       { label: 'Employees in scope', value: formatNumber((data.employees || []).length), icon: 'users', route: 'employees' },
       { label: 'Divisions in scope', value: formatNumber((data.divisions || []).length), icon: 'building', route: 'organization' },
       { label: 'Open payroll batches', value: formatNumber(batches.filter((batch) => batch.status !== 'FINALIZED').length), icon: 'calculator', route: 'payroll' },
       { label: 'Awaiting approval', value: formatNumber(statusCount(batches, 'SUBMITTED')), icon: 'clock', route: 'payroll' },
     ]}>
-      <AdminDashboardAnalytics data={data} ability={ability} />
+      <AdminDashboardAnalytics data={data} ability={ability} onNavigate={onNavigate} />
     </DashboardFrame>
   )
 }
@@ -391,13 +424,13 @@ function DivisionAdminDashboard({ user, ability, data, errors, onNavigate }) {
     { route: 'organization', label: 'Division details', description: 'View organization hierarchy', icon: 'building', permissions: ['division.view'] },
   ])
   return (
-    <DashboardFrame user={user} title="Division dashboard" description="Employee and payroll overview for your assigned division" errors={errors} links={links} metrics={[
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Division dashboard" description="Employee and payroll overview for your assigned division" errors={errors} links={links} metrics={[
       { label: 'Employees', value: formatNumber((data.employees || []).length), icon: 'users', route: 'employees' },
       { label: 'Payroll batches', value: formatNumber(batches.length), icon: 'calculator', route: 'payroll' },
       { label: 'Awaiting approval', value: formatNumber(statusCount(batches, 'SUBMITTED')), icon: 'clock', route: 'payroll' },
       { label: 'Rejected batches', value: formatNumber(statusCount(batches, 'REJECTED')), icon: 'warning', route: 'payroll' },
     ]}>
-      <AdminDashboardAnalytics data={data} ability={ability} />
+      <AdminDashboardAnalytics data={data} ability={ability} onNavigate={onNavigate} />
     </DashboardFrame>
   )
 }
@@ -407,16 +440,16 @@ function PayrollOperatorDashboard({ user, ability, data, errors, onNavigate }) {
   const currentPeriod = (data.periods || []).find((period) => period.status === 'OPEN')
   const links = linkTools(onNavigate, ability, [
     { route: 'payroll', label: 'Payroll processing', description: 'Prepare, verify and submit payroll batches', icon: 'calculator', permissions: ['payroll.prepare', 'payroll.verify', 'payroll.submit'] },
-    { route: 'imports', label: 'Monthly salary inputs', description: 'Upload and validate approved salary input files', icon: 'upload', permissions: ['salary.prepare', 'salary.manage'] },
+    { route: 'imports', label: 'Monthly salary inputs', description: 'Upload and validate approved salary input files', icon: 'upload', permissions: ['payroll.prepare', 'salary.manage', 'employee.create'] },
     { route: 'employees', label: 'Employee master', description: 'Read employee data available in your scope', icon: 'users', permissions: ['employee.view'] },
     { route: 'reports', label: 'Payroll reports and history', description: 'Open reports available to your role', icon: 'chart', permissions: ['report.view'] },
     { route: 'statements', label: 'Authorized statements', description: 'View statements permitted by your role', icon: 'file', permissions: ['statement.view', 'statement.download'] },
   ])
   return (
-    <DashboardFrame user={user} title="Payroll operator dashboard" description="Prepare and submit payroll for independent review" errors={errors} links={links} metrics={[
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Payroll operator dashboard" description="Prepare and submit payroll for independent review" errors={errors} links={links} metrics={[
       { label: 'Active period', value: currentPeriod?.label || 'None open', icon: 'calendar', route: 'payroll' },
       { label: 'Needs preparation', value: formatNumber(batches.filter((batch) => ['DRAFT', 'REJECTED', 'REOPENED'].includes(batch.status)).length), icon: 'calculator', route: 'payroll' },
-      { label: 'Awaiting approval', value: formatNumber(statusCount(batches, 'SUBMITTED')), icon: 'clock', route: 'payroll' },
+      { label: 'Awaiting approval', value: data.batches ? formatNumber(payrollQueue(batches, 'work', user.userId, ability).filter(batch => ['SUBMITTED', 'UNDER_REVIEW'].includes(batch.status)).length) : 'Unavailable', icon: 'clock', route: 'payroll' },
       { label: 'Employees in scope', value: formatNumber((data.employees || []).length), icon: 'users', route: 'employees' },
     ]} />
   )
@@ -431,10 +464,10 @@ function ApproverDashboard({ user, ability, data, errors, onNavigate }) {
     { route: 'reports', label: 'Reports', description: 'View authorized payroll reports', icon: 'chart', permissions: ['report.view'] },
   ])
   return (
-    <DashboardFrame user={user} title="Approver dashboard" description="Review submitted batches as an independent checker" errors={errors} links={links} metrics={[
-      { label: 'Awaiting decision', value: formatNumber(statusCount(batches, 'SUBMITTED')), icon: 'clock', route: 'approvals' },
-      { label: 'Approved batches', value: formatNumber(statusCount(batches, 'APPROVED')), icon: 'check', route: 'approvals' },
-      { label: 'Employees in scope', value: formatNumber((data.employees || []).length), icon: 'users', route: 'employees' },
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Approver dashboard" description="Review submitted batches as an independent checker" errors={errors} links={links} metrics={[
+      ...(ability.has('payroll.approve') ? [{ label: 'Pending payroll decisions', value: data.batches ? formatNumber(payrollQueue(batches, 'review', user.userId, ability).length) : 'Unavailable', icon: 'clock', route: 'approvals' }] : []),
+      ...(ability.has('payroll.finalize') ? [{ label: 'Payroll finalization pending', value: data.batches ? formatNumber(payrollQueue(batches, 'finalize', user.userId, ability).length) : 'Unavailable', icon: 'check', route: 'payroll' }] : []),
+      ...(ability.has('employee.view') ? [{ label: 'Employees in scope', value: data.employees ? formatNumber(data.employees.length) : 'Unavailable', icon: 'users', route: 'employees' }] : []),
     ]} />
   )
 }
@@ -447,7 +480,7 @@ function ReportUserDashboard({ user, ability, data, errors, onNavigate }) {
   ])
   const reportRows = Array.isArray(data.reports) ? data.reports : []
   return (
-    <DashboardFrame user={user} title="Report user dashboard" description="Reports and statement access within your assigned scope" errors={errors} links={links} metrics={[
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Report user dashboard" description="Reports and statement access within your assigned scope" errors={errors} links={links} metrics={[
       { label: 'Report rows available', value: formatNumber(reportRows.length), icon: 'chart', route: 'reports' },
       { label: 'Payroll periods', value: formatNumber((data.periods || []).length), icon: 'calendar', route: 'reports' },
       { label: 'Statements', value: formatNumber((data.statements || []).length), icon: 'file', route: 'statements' },
@@ -467,7 +500,7 @@ function EmployeeDashboard({ user, ability, data, errors, onNavigate }) {
     { route: 'reports', label: 'My salary history', description: 'Open your salary history', icon: 'history', permissions: ['report.view'] },
   ])
   return (
-    <DashboardFrame user={user} title="My dashboard" description="Your employee profile and issued salary records" errors={errors} links={links} metrics={[
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="My dashboard" description="Your employee profile and issued salary records" errors={errors} links={links} metrics={[
       { label: 'Employee record', value: employee?.employeeCode || 'Not linked', foot: employee?.name || 'Contact your HR administrator', icon: 'badge', route: 'profile' },
       { label: 'Issued statements', value: formatNumber(statements.length), icon: 'file', route: 'statements' },
       { label: 'Latest statement', value: latest?.periodLabel || 'None issued', foot: latest ? humanizeStatus(latest.status) : 'No statement available', icon: 'clock', route: 'statements' },
@@ -482,7 +515,7 @@ function AuditorDashboard({ user, ability, data, errors, onNavigate }) {
     { route: 'reports', label: 'Audit and payroll reports', description: 'View reports available to the auditor role', icon: 'chart', permissions: ['report.view'] },
   ])
   return (
-    <DashboardFrame user={user} title="Auditor dashboard" description="Read-only audit visibility and reports for the active scope" errors={errors} links={links} metrics={[
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Auditor dashboard" description="Read-only audit visibility and reports for the active scope" errors={errors} links={links} metrics={[
       { label: 'Recent audit events', value: formatNumber(audit.length), icon: 'history', route: 'audit' },
       { label: 'Report rows available', value: formatNumber((data.reports || []).length), icon: 'chart', route: 'reports' },
       { label: 'Access mode', value: 'Read-only', icon: 'lock' },
@@ -508,7 +541,7 @@ function AuditorDashboard({ user, ability, data, errors, onNavigate }) {
   )
 }
 
-function PayrollFinalizerDashboard({ user, ability, data, errors, onNavigate }) {
+function WorkflowDashboard({ user, ability, data, errors, onNavigate }) {
   const batches = data.batches || []
   const links = linkTools(onNavigate, ability, [
     { route: 'statements', label: 'Approved batch queue', description: 'Review approved batches and finalize through the authorized workflow', icon: 'check', permissions: ['payroll.finalize'] },
@@ -518,8 +551,8 @@ function PayrollFinalizerDashboard({ user, ability, data, errors, onNavigate }) 
   ])
   const finalized = batches.filter((batch) => batch.status === 'FINALIZED')
   return (
-    <DashboardFrame user={user} title="Finalizer dashboard" description="Finalize approved payroll as a distinct, authorized step; finalization is not bank disbursement" errors={errors} links={links} metrics={[
-      { label: 'Approved batch queue', value: formatNumber(statusCount(batches, 'APPROVED')), icon: 'check', route: 'statements' },
+    <DashboardFrame user={user} ability={ability} onNavigate={onNavigate} title="Workflow dashboard" description="Actions available to your active assignment" errors={errors} links={links} metrics={[
+      ...(ability.has('payroll.finalize') ? [{ label: 'Approved batch queue', value: data.batches ? formatNumber(payrollQueue(batches, 'finalize', user.userId, ability).length) : 'Unavailable', icon: 'check', route: 'statements' }] : []),
       { label: 'Finalized batches', value: formatNumber(finalized.length), icon: 'lock', route: 'statements' },
       { label: 'Statements issued', value: formatNumber((data.statements || []).length), icon: 'file', route: 'statements' },
       { label: 'Payroll periods', value: formatNumber((data.periods || []).length), icon: 'calendar', route: 'statements' },

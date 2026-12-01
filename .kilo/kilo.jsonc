@@ -1,4 +1,5 @@
 {
   "$schema": "https://app.kilo.ai/config.json",
-  "snapshot": false
+  "snapshot": false,
+  "plugin": ["./.kilo/plugin/ponytail.mjs"]
 }

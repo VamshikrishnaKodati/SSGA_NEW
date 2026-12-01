@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { divisionApi, importApi, mappingProfileApi, saveBlob } from '../services/api.js'
 import { formatAmount, formatDateTime, friendlyError, humanizeStatus } from '../lib/format.js'
 import { useLoader } from '../lib/useLoader.js'
 import { approveBlocked, finalizeBlocked, uploadRejection } from '../lib/importGuards.js'
 import {
   SHEET_TYPES,
+  CONTRACT_VERSION,
+  IMPORT_CONTRACT,
+  fieldRequirement,
+  operationGuidance,
+  preparationChecklist,
   TARGET_FIELDS,
   OPTION_FIELDS,
   SUPPORTS_WIDE,
@@ -59,7 +64,7 @@ function ConfidenceChip({ confidence, reason }) {
   )
 }
 
-export default function ImportCenter({ user, ability, onSessionExpired }) {
+export default function ImportCenter({ user, ability, onSessionExpired, initialJobId }) {
   const [step, setStep] = useState(0)
   const [job, setJob] = useState(null)
   const [analysis, setAnalysis] = useState(null)
@@ -80,6 +85,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
   const [dragOver, setDragOver] = useState(false)
   const [mappingQuery, setMappingQuery] = useState('')
   const [issueFilter, setIssueFilter] = useState('ALL')
+  const [operation, setOperation] = useState('EMPLOYEE_MASTER_AND_COMPONENTS')
   const [workbookLayout, setWorkbookLayout] = useState('AUTO')
 
   const canPrepare = ability.hasAny('salary.manage', 'payroll.prepare', 'employee.create')
@@ -133,6 +139,8 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
 
   function seed(authoredSheets) {
     const next = {}
+    const templateLayout = authoredSheets?.find(sheet => sheet.suggestedLayout)?.suggestedLayout
+    if (templateLayout) setWorkbookLayout(templateLayout)
     ;(authoredSheets || []).forEach((sheet) => {
       const suggested = SHEET_TYPES.some((type) => type.value === sheet.suggestedType)
         ? sheet.suggestedType
@@ -140,7 +148,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
       next[sheet.sheetIndex] = {
         type: suggested,
         columns: {},
-        options: layoutOptionsFor(suggested),
+        options: sheet.suggestedLayout ? { layout: sheet.suggestedLayout } : layoutOptionsFor(suggested),
         components: [{ code: '', header: '' }],
         notes: '',
         mappingResult: null,
@@ -148,7 +156,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
       }
     })
     setDrafts(next)
-    setSelectedSheet(authoredSheets?.[0]?.sheetIndex ?? null)
+    setSelectedSheet(authoredSheets?.find(sheet => !['REFERENCE_ONLY', 'SKIP', 'COMPONENT_CATALOG_REFERENCE'].includes(sheet.suggestedType))?.sheetIndex ?? authoredSheets?.[0]?.sheetIndex ?? null)
   }
 
   const upload = guard("Upload", async (file) => {
@@ -191,10 +199,19 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
 
   const loadById = guard("Open job", async (id) => {
     setBusy('analyze')
-    const response = await importApi.analyze(id)
-    const progressResponse = await importApi.progress(id)
-    const status = progressResponse.status || response.status
+    const [progressResponse, workflowResponse] = await Promise.all([
+      importApi.progress(id), importApi.workflow(id),
+    ])
+    const status = progressResponse.status
+    const savedValidation = status === 'VALIDATED'
+      ? (await importApi.listJobs()).find(row => String(row.jobId) === String(id) && row.status === 'VALIDATED' && row.errorRows === 0)
+      : null
+    const response = SUBMITTED_STATUSES.has(status) || savedValidation
+      ? { uploadedBy: progressResponse.uploadedBy, sheets: [] }
+      : await importApi.analyze(id)
     setJob({
+      ...savedValidation,
+      restoredValidation: Boolean(savedValidation),
       jobId: id,
       status,
       uploadedBy: response.uploadedBy,
@@ -203,11 +220,16 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
     })
     setAnalysis(response)
     setProgress(progressResponse)
-    setWorkflow(null)
+    setWorkflow(workflowResponse)
     seed(response.sheets)
-    setStep(SUBMITTED_STATUSES.has(status) ? 4 : 1)
+    setStep(SUBMITTED_STATUSES.has(status) ? 4 : savedValidation ? 3 : 1)
     setMessage(`Loaded import job #${id}.`)
   })
+
+  const openLinkedJob = useEffectEvent(id => loadById(Number(id)))
+  useEffect(() => {
+    if (/^[1-9]\d*$/.test(initialJobId || '')) void openLinkedJob(initialJobId)
+  }, [initialJobId])
 
   useEffect(() => {
     if (!job?.jobId || (busy !== 'Finalize' && job.status !== 'IMPORTING')) return undefined
@@ -279,7 +301,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
 
   const autoMapSheet = guard("Auto-map", async (sheetIndex) => {
     setBusy(`automap-${sheetIndex}`)
-    const response = await importApi.autoMap(job.jobId, sheetIndex)
+    const response = await importApi.autoMap(job.jobId, sheetIndex, drafts[sheetIndex]?.type)
     setDrafts((previous) => ({
       ...previous,
       [sheetIndex]: {
@@ -317,9 +339,9 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
     const profile = profileFromDraft(draft)
     await mappingProfileApi.create({
       name,
-      importType: autoMap.importType,
+      importType: draft.type,
       structureSignature: autoMap.structureSignature,
-      schemaVersion: 1,
+      schemaVersion: CONTRACT_VERSION,
       columnMapping: profile.columnMapping,
       options: profile.options,
     })
@@ -328,6 +350,11 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
   })
 
   const applySavedProfile = (sheetIndex, profile) => {
+    const draft = drafts[sheetIndex]
+    if (profile.schemaVersion !== CONTRACT_VERSION || profile.importType !== draft.type || profile.structureSignature !== draft.autoMapResult?.structureSignature) {
+      setError("Saved mapping contract or workbook structure changed. Run Auto-map and review a new profile.")
+      return
+    }
     setDrafts((previous) => ({
       ...previous,
       [sheetIndex]: {
@@ -347,9 +374,9 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
       ...previous,
       status: progressResponse.status || response.status,
     }))
-    setAnalysis(response)
+    setAnalysis(response || progressResponse)
     setProgress(progressResponse)
-    seed(response.sheets)
+    seed(response?.sheets || [])
     setStep(SUBMITTED_STATUSES.has(progressResponse.status) ? 4 : 1)
     setMessage('Workbook analysed. Classify each sheet and map its columns.')
   })
@@ -585,15 +612,6 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
     return previewMatch || '—'
   }
 
-  function isRequiredField(type, field) {
-    if (type === 'EMPLOYEE_MASTER_AND_COMPONENTS') return ['employeeCode', 'hrmsId', 'employeeName', 'division', 'divisionId', 'effectiveFrom', 'employeeCode', 'hrmsId'].includes(field)
-    if (type === 'SALARY_ENTITLEMENTS') return ['employeeCode', 'hrmsId', 'componentCode', 'amount', 'effectiveFrom'].includes(field)
-    if (type === 'SALARY_REVISIONS') return ['employeeCode', 'hrmsId', 'componentCode', 'effectiveFrom', 'newAmount', 'amount'].includes(field)
-    if (type === 'EMPLOYEE_MASTER') return ['employeeCode', 'hrmsId', 'employeeName', 'division', 'divisionId'].includes(field)
-    if (type === 'PAYROLL_HISTORY') return ['employeeCode', 'hrmsId', 'componentCode', 'amount', 'period'].includes(field)
-    return false
-  }
-
   function issueGuidance(issue) {
     const map = {
       EMPLOYEE_IDENTIFIER_REQUIRED: 'Map HRMS ID or Employee code and provide a value in each row.',
@@ -639,23 +657,23 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
     const draft = drafts[sheet.sheetIndex]
     return draft?.type && !['SKIP', 'REFERENCE_ONLY'].includes(draft.type)
   })
-  const mappingComplete = sheets.length > 0
-    && sheets.every((sheet) => Boolean(drafts[sheet.sheetIndex]?.mappingResult))
-  const validationRun = importableSheets.length > 0
-    && importableSheets.every((sheet) => Boolean(drafts[sheet.sheetIndex]?.validation))
-  const validationValidRows = importableSheets.reduce(
+  const mappingComplete = job?.restoredValidation || (sheets.length > 0
+    && sheets.every((sheet) => Boolean(drafts[sheet.sheetIndex]?.mappingResult)))
+  const validationRun = job?.restoredValidation || (importableSheets.length > 0
+    && importableSheets.every((sheet) => Boolean(drafts[sheet.sheetIndex]?.validation)))
+  const validationValidRows = job?.restoredValidation ? job.validRows : importableSheets.reduce(
     (total, sheet) => total + (drafts[sheet.sheetIndex]?.validation?.validRows || 0),
     0,
   )
-  const validationErrorRows = importableSheets.reduce(
+  const validationErrorRows = job?.restoredValidation ? job.errorRows : importableSheets.reduce(
     (total, sheet) => total + (drafts[sheet.sheetIndex]?.validation?.errorRows || 0),
     0,
   )
-  const validationWarningRows = importableSheets.reduce(
+  const validationWarningRows = job?.restoredValidation ? job.warningRows : importableSheets.reduce(
     (total, sheet) => total + (drafts[sheet.sheetIndex]?.validation?.warningRows || 0),
     0,
   )
-  const validationTotalRows = importableSheets.reduce(
+  const validationTotalRows = job?.restoredValidation ? job.totalRows : importableSheets.reduce(
     (total, sheet) => total + (drafts[sheet.sheetIndex]?.validation?.totalRows || 0),
     0,
   )
@@ -696,6 +714,8 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
   function canVisit(index) {
     if (index === step) return true
     if (submitted || finalized) return index >= 3 && index <= 4
+    // shortcut: saved mapping fields have no read endpoint; hydrate them before enabling earlier steps for restored jobs.
+    if (job?.restoredValidation) return index === 3
     return index <= furthestStep
   }
 
@@ -829,6 +849,26 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
         </div>
       </div>
       <div className="import-panel-body">
+        <label className="field">
+          <span>Business operation</span>
+          <select value={operation} onChange={event => setOperation(event.target.value)}>
+            {IMPORT_CONTRACT.operations.map(op => <option key={op.type} value={op.type}>{op.label}</option>)}
+          </select>
+        </label>
+        <section className="import-subsection" aria-labelledby="workbook-preparation-title">
+          <h4 id="workbook-preparation-title">Prepare your workbook</h4>
+          <ul className="import-preparation-checklist">
+            {preparationChecklist(operation, workbookLayout).map(item => <li key={item}>{item}</li>)}
+          </ul>
+          {IMPORT_CONTRACT.preparationNotes.map(note => <p className="inline-meta" key={note}>{note}</p>)}
+          <p>{IMPORT_CONTRACT.afterUpload}</p>
+        </section>
+        <button type="button" className="btn ghost" disabled={operation === 'MONTHLY_PAYROLL'} onClick={guard('Download template', async () => {
+          const layout = SUPPORTS_WIDE.has(operation) && workbookLayout !== 'LONG' ? 'WIDE' : 'LONG'
+          const blob = await importApi.contractTemplate(operation, layout)
+          saveBlob(blob, `ssga-${operation}-v${CONTRACT_VERSION}.xlsx`)
+          setWorkbookLayout(layout)
+        })}>Download operation template and authorized lookups</button>
         {canPrepare ? (
           <label
             className={`dropzone${dragOver ? ' dragover' : ''}`}
@@ -860,9 +900,9 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
               value={workbookLayout}
               onChange={(event) => setWorkbookLayout(event.target.value)}
             >
-              <option value="AUTO">Auto-detect (recommended)</option>
+              <option value="AUTO">Auto-detect · custom workbooks</option>
               <option value="LONG">Long · one row per component</option>
-              <option value="WIDE">Wide · one column per component</option>
+              <option value="WIDE">Wide · one column per salary component</option>
             </select>
           </label>
         </div>
@@ -1000,6 +1040,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
                   )}
                 </div>
 
+                <Alert kind="info">{operationGuidance(activeDraft)} Unmapped optional fields are ignored; supplied values must be valid. Gross Earnings and Net Pay are totals, never components.</Alert>
                 <div className="import-toolbar compact">
                   <label className="field">
                     <span>Sheet type</span>
@@ -1018,7 +1059,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
                     >
                       <option value="">— select type —</option>
                       {SHEET_TYPES.map((type) => (
-                        <option key={type.value} value={type.value}>{type.label}</option>
+                        <option key={type.value} value={type.value} disabled={type.disabled}>{type.label}</option>
                       ))}
                     </select>
                   </label>
@@ -1085,13 +1126,14 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
                         }).map(([field, label]) => {
                           const used = usedHeadersFor(activeDraft, field, -1)
                           const suggestion = suggestionFor(selectedSheet, field)
-                          const required = isRequiredField(activeDraft.type, field)
+                          const requirement = fieldRequirement(activeDraft, field)
+                          const required = requirement === 'Required' || requirement === 'One required alternative'
                           const mappedHeader = activeDraft.columns[field] || ''
                           return (
                             <tr key={field}>
                               <td>
                                 {label}
-                                <span className={required ? 'req-badge' : 'opt-badge'}>{required ? 'Required' : 'Optional'}</span>
+                                <span className={required ? 'req-badge' : 'opt-badge'}>{requirement}</span>
                                 {suggestion?.sourceHeader && (
                                   <ConfidenceChip confidence={suggestion.confidence} reason={suggestion.reason} />
                                 )}
@@ -1504,15 +1546,17 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
       <div className="import-panel-body">
         <div className="import-job-details compact">
           <div><span>File</span><strong>{job?.fileName || '—'}</strong></div>
-          <div><span>Importable sheets</span><strong>{importableSheets.length}</strong></div>
+          <div><span>Importable sheets</span><strong>{job?.restoredValidation ? '—' : importableSheets.length}</strong></div>
           <div><span>Valid rows</span><strong>{validationValidRows}</strong></div>
           <div><span>Error rows</span><strong>{validationErrorRows}</strong></div>
           <div><span>Warning rows</span><strong>{validationWarningRows}</strong></div>
-          <div><span>Temp IDs</span><strong>{validationTempIdRows}</strong></div>
+          <div><span>Temp IDs</span><strong>{job?.restoredValidation ? '—' : validationTempIdRows}</strong></div>
           <div><span>Status</span><strong><StatusChip value={job?.status} /></strong></div>
         </div>
 
-        {validationWarningRows > 0 && (
+        {job?.restoredValidation && <Alert kind="info">Saved validation is ready for submission. To change the workbook, start a new import.</Alert>}
+        {job?.restoredValidation && validationWarningRows > 0 && <Alert kind="warning">This job has {validationWarningRows} saved warning rows. Review the source workbook before submitting.</Alert>}
+        {!job?.restoredValidation && validationWarningRows > 0 && (
           <details className="import-issues-drawer">
             <summary>
               Warning rows ({validationWarningRows}) · accepted, but check them before submitting
@@ -1551,6 +1595,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
             This job has been submitted. Approval and import are handled in the Import step.
           </Alert>
         )}
+        {validationReady && !submitted && <Alert kind="success">Ready to submit</Alert>}
 
         <Alert kind="info">
           Review impact: employee-master imports create only missing employees; existing employees are matched by Employee code, HRMS ID or identity and left unchanged. Employee+components and salary-update imports skip identical amounts, update changed amounts and insert missing components; blank amounts never overwrite. No database writes occur during preview or validation.
@@ -1659,19 +1704,24 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
           <button type="button" className="btn danger" disabled={!canDecide || isApproverBlocked || busy === 'Reject'} onClick={() => setDialog({ kind: 'reject' })}>
             Reject
           </button>
-          <button type="button" className="btn" disabled={!canFinalize || isFinalizerBlocked || busy === 'Finalize'} onClick={() => setDialog({ kind: 'finalize' })}>
+          <button type="button" className="btn" disabled={!canFinalize || isFinalizerBlocked || job?.status !== 'APPROVED' || busy === 'Finalize'} onClick={() => setDialog({ kind: 'finalize' })}>
             {busy === 'Finalize' ? 'Importing…' : 'Import approved data'}
           </button>
         </div>
 
-        {isApproverBlocked && canDecide && (
+        {isApproverBlocked && canDecide && job?.status === 'AWAITING_APPROVAL' && (
           <Alert kind="warning">
             Maker–checker: you uploaded or submitted this job, so a different approver must approve it.
           </Alert>
         )}
-        {!isApproverBlocked && isFinalizerBlocked && canFinalize && (
+        {!isApproverBlocked && isFinalizerBlocked && canFinalize && job?.status === 'AWAITING_APPROVAL' && (
           <Alert kind="warning">
             Maker–checker: you already approved this job, so a different user must finalize it.
+          </Alert>
+        )}
+        {job?.status === 'APPROVED' && (
+          <Alert kind="info">
+            Approved and ready to import.
           </Alert>
         )}
 
@@ -1808,6 +1858,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
     <div className="import-wizard-shell">
       {headerBar}
       {error && <Alert kind="error">{error}</Alert>}
+      {workflow?.rejectionReason && <Alert kind="warning">Rejected: {workflow.rejectionReason}</Alert>}
       {message && <Alert kind="success" onDismiss={() => setMessage('')}>{message}</Alert>}
       {stepper}
       <main className="import-main">
@@ -1816,7 +1867,7 @@ export default function ImportCenter({ user, ability, onSessionExpired }) {
 
       {job && analysis && (
         <div className="wizard-nav compact">
-          <button type="button" className="btn ghost" onClick={() => goToStep(step - 1)} disabled={step === 0}>
+          <button type="button" className="btn ghost" onClick={() => goToStep(step - 1)} disabled={step === 0 || !canVisit(step - 1)}>
             Back
           </button>
           <div className="wizard-nav-copy">

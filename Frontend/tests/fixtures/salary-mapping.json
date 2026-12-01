@@ -1,0 +1,17 @@
+{
+  "confirmedType": "SALARY_ENTITLEMENTS",
+  "columnMapping": {
+    "hrmsId": "HRMS ID",
+    "componentColumns": {
+      "BASIC": "Basic Pay",
+      "HRA": "HRA",
+      "DA": "DA",
+      "PF": "PF Deduction",
+      "TDS": "TDS Deduction"
+    }
+  },
+  "options": {
+    "layout": "WIDE",
+    "effectiveFromDefault": "2026-10-01"
+  }
+}

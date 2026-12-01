@@ -47,7 +47,8 @@ public class ImportJobAutoMapService {
     private static final int SAMPLE_ROWS = 10;
     private static final int MAX_SCAN_ROWS = 200;
     private static final Set<String> WIDE_TYPES =
-            Set.of("SALARY_ENTITLEMENTS", "PAYROLL_HISTORY", "EMPLOYEE_MASTER_AND_COMPONENTS");
+            Set.of("SALARY_ENTITLEMENTS", "PAYROLL_HISTORY", "EMPLOYEE_MASTER_AND_COMPONENTS",
+                    "EMPLOYEES_AND_MONTHLY_PAYROLL");
 
     private final JdbcTemplate jdbcTemplate;
     private final RlsContext rlsContext;
@@ -72,7 +73,7 @@ public class ImportJobAutoMapService {
     }
 
     @Transactional(transactionManager = "dataSourceTransactionManager")
-    public ImportJobSheetAutoMapResponse autoMap(long jobId, int sheetIndex)
+    public ImportJobSheetAutoMapResponse autoMap(long jobId, int sheetIndex, String requestedType)
             throws IOException {
 
         if (jobId <= 0 || sheetIndex < 0) {
@@ -80,6 +81,14 @@ public class ImportJobAutoMapService {
                     HttpStatus.BAD_REQUEST,
                     "A valid job ID and worksheet index are required."
             );
+        }
+
+        if (requestedType != null) {
+            requestedType = requestedType.trim().toUpperCase(Locale.ROOT);
+            if (!ColumnMappingCatalog.supportsType(requestedType)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Unsupported auto-map sheet type.");
+            }
         }
 
         Authentication authentication =
@@ -130,7 +139,7 @@ public class ImportJobAutoMapService {
         String[] headerArray = jsonMapper.readValue(headersJson, String[].class);
         List<String> headers = Arrays.asList(headerArray);
 
-        String importType = resolveType(
+        String importType = requestedType != null ? requestedType : resolveType(
                 (String) record.get("confirmed_type"),
                 (String) record.get("suggested_type")
         );
@@ -188,7 +197,7 @@ public class ImportJobAutoMapService {
                 """
                 SELECT component_code, component_name
                 FROM public.salary_components
-                WHERE status = 'ACTIVE'
+                WHERE status = 'ACTIVE' AND calculation_type <> 'SUMMARY'
                 """,
                 rs -> {
                     String code = rs.getString("component_code");

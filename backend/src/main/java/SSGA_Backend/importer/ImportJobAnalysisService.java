@@ -99,10 +99,9 @@ public class ImportJobAnalysisService {
                 SELECT id, file_key, file_name, uploaded_by, status
                 FROM public.import_jobs
                 WHERE id = ?
-                  AND uploaded_by = ?
+                FOR UPDATE
                 """,
-                jobId,
-                user.getUserId()
+                jobId
         );
 
         if (jobs.isEmpty()) {
@@ -130,6 +129,9 @@ public class ImportJobAnalysisService {
         List<ImportJobAnalysisResponse.SheetAnalysis> reports =
                 analyzeWorkbook(filePath);
 
+        if (!java.util.Set.of("UPLOADED", "VALIDATING", "VALIDATED", "HAS_ERRORS", "REOPENED").contains(jobs.get(0).get("status"))) {
+            return new ImportJobAnalysisResponse(jobId, ((Number) jobs.get(0).get("uploaded_by")).longValue(), (String) jobs.get(0).get("status"), "MULTI_SHEET_EXCEL", reports, "Submitted workbook is frozen; read-only analysis.");
+        }
         // Persist worksheet details in the same database transaction.
         saveSheetRows(jobId, reports);
 
@@ -251,6 +253,7 @@ public class ImportJobAnalysisService {
                 );
             }
 
+            String templateOperation = templateOperation(workbook, formatter);
             for (int sheetIndex = 0;
                  sheetIndex < workbook.getNumberOfSheets();
                  sheetIndex++) {
@@ -271,11 +274,21 @@ public class ImportJobAnalysisService {
                                 formatter
                         );
 
-                String suggestedType = suggestType(
-                        sheet.getSheetName(),
-                        header.headers()
-                );
+                String suggestedType = suggestType(sheet.getSheetName(), header.headers());
+                if (templateOperation != null) {
+                    if (sheet.getSheetName().equalsIgnoreCase("Instructions") || sheet.getSheetName().equalsIgnoreCase("Lookups")) {
+                        suggestedType = "REFERENCE_ONLY";
+                    } else if (sheet.getSheetName().equalsIgnoreCase("Data")) {
+                        suggestedType = templateOperation;
+                    }
+                }
 
+                String suggestedLayout = null;
+                if (templateOperation != null && sheet.getSheetName().equalsIgnoreCase("Data")
+                        && ImportContract.operation(templateOperation).get("layouts").size() > 0) {
+                    boolean longColumns = header.headers().contains("Component code") && header.headers().contains("Amount");
+                    suggestedLayout = ImportContract.operation(templateOperation).get("layouts").size() > 1 && !longColumns ? "WIDE" : "LONG";
+                }
                 String note;
 
                 if ("UNKNOWN".equals(suggestedType)) {
@@ -304,7 +317,8 @@ public class ImportJobAnalysisService {
                                 header.headers().size(),
                                 suggestedType,
                                 List.copyOf(header.headers()),
-                                note
+                                note,
+                                suggestedLayout
                         )
                 );
             }
@@ -320,6 +334,19 @@ public class ImportJobAnalysisService {
         }
 
         return reports;
+    }
+
+    private String templateOperation(Workbook workbook, DataFormatter formatter) {
+        var instructions = workbook.getSheet("Instructions");
+        if (instructions == null || workbook.getSheet("Data") == null || workbook.getSheet("Lookups") == null
+                || instructions.getRow(0) == null) return null;
+        String title = formatter.formatCellValue(instructions.getRow(0).getCell(0));
+        for (var operation : ImportContract.definition().get("operations")) {
+            if (title.equals(operation.get("label").asText() + " - contract v" + ImportContract.version())) {
+                return operation.get("type").asText();
+            }
+        }
+        return null;
     }
 
     private HeaderCandidate detectHeader(

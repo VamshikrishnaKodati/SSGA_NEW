@@ -124,6 +124,22 @@ public class FakeJdbcTemplate extends JdbcTemplate {
         return List.of();
     }
 
+    @Override
+    public Map<String, Object> queryForMap(String sql, Object... args) {
+        executed.add(sql);
+        calls.add(sql + " " + java.util.Arrays.toString(args));
+        raise(sql);
+
+        for (Map.Entry<String, Map<String, Object>> entry : rows.entrySet()) {
+            if (sql.contains(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+
+        throw new org.springframework.dao.EmptyResultDataAccessException(
+                1);
+    }
+
     private void raise(String sql) {
         if (failure != null && sql.contains(failureOn)) {
             throw failure;

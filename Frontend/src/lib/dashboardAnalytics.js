@@ -1,3 +1,5 @@
+import { isAwaitingApproval } from './approvalInbox.js'
+
 const APPROVED_PAYROLL_STATUSES = new Set(['APPROVED', 'FINALIZED'])
 const APPROVAL_AGE_BUCKETS = [
   { label: '0-2 days', minimum: 0, maximum: 2 },
@@ -19,7 +21,7 @@ export function approvalAgeCounts(batches = [], now = new Date()) {
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime()
 
   batches
-    .filter((batch) => batch.status === 'SUBMITTED' && batch.submittedAt)
+    .filter((batch) => isAwaitingApproval(batch.status) && batch.submittedAt)
     .forEach((batch) => {
       const submittedMs = new Date(batch.submittedAt).getTime()
       if (!Number.isFinite(submittedMs)) return

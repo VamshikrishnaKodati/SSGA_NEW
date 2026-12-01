@@ -339,8 +339,36 @@ public class ImportJobService {
                         WHERE a.import_job_id = j.id
                           AND a.assignment_role = 'APPROVER'
                           AND a.is_active
-                    ) AS approvers
+                    ) AS approvers,
+                    j.date_range_start::text AS period_start,
+                    j.date_range_end::text AS period_end,
+                    j.approved_by,
+                    uploader.display_name AS uploaded_by_name,
+                    submitter.display_name AS submitted_by_name,
+                    approver.display_name AS approved_by_name,
+                    last_event.actor_user_id AS last_actor_id,
+                    actor.display_name AS last_actor_name,
+                    last_event.created_at::text AS last_acted_at,
+                    CASE to_jsonb(j)->>'upload_scope_type'
+                      WHEN 'ORG' THEN 'Organization-wide'
+                      WHEN 'WING' THEN coalesce(w.name, 'Wing ' || (to_jsonb(j)->>'upload_wing_id'))
+                      WHEN 'DIVISION' THEN concat_ws(' / ', w.name, coalesce(d.name, 'Division ' || (to_jsonb(j)->>'upload_division_id')))
+                      ELSE NULL
+                    END AS scope_label
                 FROM public.import_jobs j
+                LEFT JOIN app.find_assignable_users() uploader ON uploader.user_id = j.uploaded_by
+                LEFT JOIN app.find_assignable_users() submitter ON submitter.user_id = j.submitted_by
+                LEFT JOIN app.find_assignable_users() approver ON approver.user_id = j.approved_by
+                -- Older databases do not yet have upload-scope columns.
+                LEFT JOIN public.wings w ON w.id = (to_jsonb(j)->>'upload_wing_id')::bigint
+                LEFT JOIN public.divisions d ON d.id = (to_jsonb(j)->>'upload_division_id')::bigint
+                LEFT JOIN LATERAL (
+                    SELECT e.actor_user_id, e.created_at
+                    FROM public.import_job_workflow_events e
+                    WHERE e.import_job_id = j.id
+                    ORDER BY e.created_at DESC, e.id DESC LIMIT 1
+                ) last_event ON true
+                LEFT JOIN app.find_assignable_users() actor ON actor.user_id = last_event.actor_user_id
                 ORDER BY j.uploaded_at DESC
                 LIMIT 100
                 """,
@@ -358,7 +386,14 @@ public class ImportJobService {
                         rs.getObject("submitted_by", Long.class),
                         rs.getString("submitted_at"),
                         rs.getString("approvers"),
-                        rs.getBoolean("returned_for_correction")
+                        rs.getBoolean("returned_for_correction"),
+                        new ImportJobSummaryResponse.WorkflowContext(
+                                rs.getString("period_start"), rs.getString("period_end"),
+                                rs.getString("scope_label"), rs.getString("uploaded_by_name"),
+                                rs.getString("submitted_by_name"), rs.getObject("approved_by", Long.class),
+                                rs.getString("approved_by_name"), rs.getObject("last_actor_id", Long.class),
+                                rs.getString("last_actor_name"), rs.getString("last_acted_at")
+                        )
                 )
         );
     }

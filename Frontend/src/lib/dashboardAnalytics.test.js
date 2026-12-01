@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildDashboardAnalytics, getDashboardFilterOptions } from './dashboardAnalytics.js'
+import { approvalAgeCounts, buildDashboardAnalytics, getDashboardFilterOptions } from './dashboardAnalytics.js'
 
 const periods = [
   { id: 1, year: 2026, month: 1, label: 'Jan 2026', startDate: '2026-01-01', endDate: '2026-01-31' },
@@ -100,4 +100,14 @@ test('filter options are built from the caller-visible records', () => {
       { id: '10', name: 'Water', wingId: '1' },
     ],
   })
+})
+
+test('pending ages include both submitted and under-review batches like the approval inbox', () => {
+  const ageCounts = approvalAgeCounts([
+    { status: 'SUBMITTED', submittedAt: '2026-02-10T12:00:00Z' },
+    { status: 'UNDER_REVIEW', submittedAt: '2026-02-10T12:00:00Z' },
+    { status: 'DRAFT', submittedAt: '2026-02-10T12:00:00Z' },
+    { status: 'UNDER_REVIEW', submittedAt: null },
+  ], new Date('2026-02-10T12:00:00Z'))
+  assert.deepEqual(ageCounts.map(row => row.count), [2, 0, 0, 0])
 })

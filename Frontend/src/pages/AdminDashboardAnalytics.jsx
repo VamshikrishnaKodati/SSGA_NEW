@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
 import { buildDashboardAnalytics, getDashboardFilterOptions } from '../lib/dashboardAnalytics.js'
+import { isAwaitingApproval } from '../lib/approvalInbox.js'
 import { formatCompactCurrency, formatNumber, humanizeStatus } from '../lib/format.js'
-import { EmptyState, Icon } from '../components/ui.jsx'
+import { EmptyState, ErrorState, Icon } from '../components/ui.jsx'
 
 const COLORS = ['#064734', '#0f8360', '#1f5c9e', '#9a6208', '#b93a34', '#74859a', '#51647c']
 const EMPTY_ROWS = []
 
-export default function AdminDashboardAnalytics({ data, ability }) {
+export default function AdminDashboardAnalytics({ data, ability, onNavigate }) {
   const [filters, setFilters] = useState({ fromDate: '', toDate: '', wingId: '', divisionId: '' })
   const employees = data.employees || EMPTY_ROWS
   const divisions = data.divisions || EMPTY_ROWS
@@ -32,6 +33,14 @@ export default function AdminDashboardAnalytics({ data, ability }) {
     [employees, divisions, batches, periods, filters],
   )
   const invalidDateRange = Boolean(filters.fromDate && filters.toDate && filters.fromDate > filters.toDate)
+  const pendingCount = analytics.batchStatuses.filter(([status]) => isAwaitingApproval(status)).reduce((total, [, count]) => total + count, 0)
+  const datedPendingCount = analytics.approvalAges.reduce((total, bucket) => total + bucket.count, 0)
+  const pendingLoadFailed = !Array.isArray(data.batches)
+    || (Boolean(filters.fromDate || filters.toDate) && !Array.isArray(data.periods))
+    || (Boolean(filters.wingId) && !Array.isArray(data.divisions))
+  const inboxAction = ability.hasAny('payroll.approve', 'payroll.finalize', 'salary.manage') ? (
+    <button type="button" className="btn ghost sm" onClick={() => onNavigate('approvals')}>Open approval inbox</button>
+  ) : undefined
 
   function setWing(wingId) {
     setFilters((current) => ({ ...current, wingId, divisionId: '' }))
@@ -162,9 +171,20 @@ export default function AdminDashboardAnalytics({ data, ability }) {
                     }))}
                   />
                 </article>
-                <article className="chart-card">
+                <article className="chart-card" aria-live="polite">
                   <ChartHeading title="Pending approvals by age" note="Age since submission" />
-                  <VerticalBarChart data={invalidDateRange ? [] : analytics.approvalAges} />
+                  {pendingLoadFailed ? (
+                    <ErrorState title="Pending approvals could not be loaded" description="Reload the dashboard to try again." />
+                  ) : invalidDateRange ? <ChartEmpty /> : pendingCount === 0 ? (
+                    <EmptyState title="No pending approvals in this scope" description="For the selected dates and filters." action={inboxAction} icon="check" />
+                  ) : datedPendingCount === 0 ? (
+                    <EmptyState title="Pending approval ages unavailable" description={`${formatNumber(pendingCount)} pending ${pendingCount === 1 ? 'batch has' : 'batches have'} no valid submission date.`} action={inboxAction} />
+                  ) : (
+                    <>
+                      <VerticalBarChart data={analytics.approvalAges} />
+                      {datedPendingCount < pendingCount && <p className="inline-meta">{formatNumber(pendingCount - datedPendingCount)} pending batches have no valid submission date and are excluded from these age buckets.</p>}
+                    </>
+                  )}
                 </article>
               </>
             )}
@@ -191,29 +211,22 @@ function ChartEmpty() {
 function HorizontalBarChart({ data }) {
   if (!data.length) return <ChartEmpty />
   const max = Math.max(1, ...data.map(([, value]) => value))
-  const height = Math.max(112, data.length * 30 + 16)
-
   return (
-    <svg
-      className="chart-svg dashboard-chart-svg"
-      style={{ height: `${height}px` }}
-      viewBox={`0 0 380 ${height}`}
-      role="img"
-      aria-label="Employee count by Wing"
-    >
-      {data.map(([label, count], index) => {
-        const y = 8 + index * 30
-        const barWidth = (count / max) * 250
-        return (
-          <g key={label}>
-            <text x="104" y={y + 17} textAnchor="end" fontSize="11" fill="#53665d">{label}</text>
-            <rect x="114" y={y} width={barWidth} height="21" rx="3" fill={COLORS[index % COLORS.length]} />
-            <text x={Math.min(370, 120 + barWidth)} y={y + 16} fontSize="11" fontWeight="600" fill="#1b3a57">{count}</text>
-          </g>
-        )
-      })}
-    </svg>
+    <ol className="dashboard-wing-bars" role="list" aria-label="Employee count by Wing">
+      {data.map(([label, count], index) => (
+        <li key={label}>
+          <span className="dashboard-wing-label">{label}</span>
+          <span className="dashboard-wing-track" aria-hidden="true"><span style={{ width: `${(count / max) * 100}%`, backgroundColor: COLORS[index % COLORS.length] }} /></span>
+          <strong>{formatNumber(count)}</strong>
+        </li>
+      ))}
+    </ol>
   )
+}
+
+function showMonthLabel(index, length) {
+  const interval = Math.max(1, Math.ceil((length - 1) / 5))
+  return index === length - 1 || (index % interval === 0 && (index === 0 || length - 1 - index >= interval))
 }
 
 function DonutChart({ title, value, segments }) {
@@ -282,7 +295,7 @@ function LineChart({ data }) {
       {points.map(({ x, y }, index) => (
         <g key={data[index].label}>
           <circle cx={x} cy={y} r="4" fill={COLORS[0]} />
-          <text x={x} y={height - 4} textAnchor="middle" fontSize="9" fill="#53665d">{data[index].label}</text>
+          {showMonthLabel(index, data.length) && <text x={x} y={height - 4} textAnchor="middle" fontSize="12" fill="#53665d">{data[index].label}</text>}
         </g>
       ))}
     </svg>
@@ -311,7 +324,7 @@ function StackedBarChart({ data }) {
             <g key={row.label}>
               <rect x={x} y={baseline - earningsHeight} width={barWidth} height={earningsHeight} fill={COLORS[0]} />
               <rect x={x} y={baseline - earningsHeight - deductionsHeight} width={barWidth} height={deductionsHeight} fill={COLORS[3]} />
-              <text x={x + barWidth / 2} y={height - 5} textAnchor="middle" fontSize="9" fill="#53665d">{row.label}</text>
+              {showMonthLabel(index, data.length) && <text x={x + barWidth / 2} y={height - 5} textAnchor="middle" fontSize="12" fill="#53665d">{row.label}</text>}
             </g>
           )
         })}
@@ -350,7 +363,7 @@ function VerticalBarChart({ data }) {
           <g key={row.label}>
             <rect x={x} y={y} width={barWidth} height={barHeight} rx="3" fill={COLORS[2]} />
             <text x={x + barWidth / 2} y={y - 5} textAnchor="middle" fontSize="10" fontWeight="600" fill="#1b3a57">{row.count}</text>
-            <text x={x + barWidth / 2} y={height - 5} textAnchor="middle" fontSize="9" fill="#53665d">{row.label}</text>
+            <text x={x + barWidth / 2} y={height - 5} textAnchor="middle" fontSize="11" fill="#53665d">{row.label}</text>
           </g>
         )
       })}

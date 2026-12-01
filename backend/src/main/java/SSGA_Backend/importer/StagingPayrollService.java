@@ -237,11 +237,21 @@ public class StagingPayrollService {
                     String componentCode = readMappedText(row, columnIndexes, columns, "componentCode", formatter);
                     BigDecimal amount = readMappedAmount(row, columnIndexes, columns, "amount");
                     String category = readMappedText(row, columnIndexes, columns, "category", formatter);
-                    
+
                     if (componentCode != null && amount != null) {
                         insertStagingDetail(headerId, rowIndex + 1, hrmsId, aadhaar, pan, contact, email,
                             employeeName, division, divisionCode, componentCode, category, amount, effectiveFrom);
                         rowCount++;
+                    } else if (componentCode != null || amount != null) {
+                        // Half a row. Dropping it would make the payroll quietly
+                        // smaller than the sheet the operator uploaded, so it is
+                        // recorded as an invalid row instead.
+                        String why = componentCode == null
+                                ? "Amount present but no component code"
+                                : "Component " + componentCode + " has no readable amount";
+                        insertStagingError(headerId, rowIndex + 1, hrmsId, aadhaar, pan, contact,
+                            employeeName, division, divisionCode, componentCode,
+                            componentCode == null ? "INVALID_COMPONENT" : "INVALID_AMOUNT", why, effectiveFrom);
                     }
                 } else if ("WIDE".equals(layout) || columns.has("componentColumns")) {
                     // Wide layout: unpivot component columns
@@ -249,17 +259,30 @@ public class StagingPayrollService {
                         String componentCode = entry.getKey();
                         String sourceHeader = entry.getValue();
                         Integer colIdx = columnIndexes.get(sourceHeader);
-                        
-                        if (colIdx != null) {
-                            BigDecimal amount = readAmountFromCell(row, colIdx);
-                            if (amount != null && amount.compareTo(BigDecimal.ZERO) > 0) {
-                                // Get category from component master
-                                String category = getComponentCategory(componentCode);
-                                insertStagingDetail(headerId, rowIndex + 1, hrmsId, aadhaar, pan, contact, email,
-                                    employeeName, division, divisionCode, componentCode, category, amount, effectiveFrom);
-                                rowCount++;
-                            }
+
+                        if (colIdx == null) {
+                            continue;
                         }
+
+                        BigDecimal amount = readWideAmount(row, colIdx);
+
+                        if (amount == null) {
+                            // A blank cell is normal in a wide sheet; a filled cell
+                            // that will not parse is not, and must be visible.
+                            if (hasEmployeeIdentity(hrmsId, employeeName, aadhaar, pan, contact)) {
+                                insertStagingError(headerId, rowIndex + 1, hrmsId, aadhaar, pan, contact,
+                                    employeeName, division, divisionCode, componentCode, "INVALID_AMOUNT",
+                                    "Amount in column " + sourceHeader + " is not a number", effectiveFrom);
+                            }
+                            continue;
+                        }
+
+                        // Zero and negative amounts are kept: a negative value is a
+                        // recovery, and silently dropping it would overpay.
+                        String category = getComponentCategory(componentCode);
+                        insertStagingDetail(headerId, rowIndex + 1, hrmsId, aadhaar, pan, contact, email,
+                            employeeName, division, divisionCode, componentCode, category, amount, effectiveFrom);
+                        rowCount++;
                     }
                 }
             }
@@ -276,19 +299,19 @@ public class StagingPayrollService {
         // Try to match employee master
         Long empMasterId = null;
         if (hrmsId != null && !hrmsId.isBlank()) {
-            empMasterId = jdbcTemplate.queryForObject(
+            empMasterId = findOne(
                 "SELECT id FROM public.employees WHERE hrms_id = ?", Long.class, hrmsId.trim());
         }
         if (empMasterId == null && aadhaar != null && !aadhaar.isBlank()) {
-            empMasterId = jdbcTemplate.queryForObject(
+            empMasterId = findOne(
                 "SELECT id FROM public.employees WHERE aadhaar_no = ?", Long.class, aadhaar.replaceAll("[^0-9]", ""));
         }
         if (empMasterId == null && pan != null && !pan.isBlank()) {
-            empMasterId = jdbcTemplate.queryForObject(
+            empMasterId = findOne(
                 "SELECT id FROM public.employees WHERE pan_no = ?", Long.class, pan.trim().toUpperCase());
         }
         if (empMasterId == null && contact != null && !contact.isBlank()) {
-            empMasterId = jdbcTemplate.queryForObject(
+            empMasterId = findOne(
                 "SELECT id FROM public.employees WHERE contact_no = ?", Long.class, contact.replaceAll("[^0-9]", ""));
         }
 
@@ -305,13 +328,14 @@ public class StagingPayrollService {
                 "SELECT public.match_hmwssb_division(?, ?)", Long.class, division, divisionCode);
         }
 
-        // Get component ID
-        Long componentId = jdbcTemplate.queryForObject(
+        // Get component ID. An unknown or inactive component must not abort the
+        // whole import: the row is kept and flagged so the operator can see it.
+        Long componentId = findOne(
             "SELECT id FROM public.salary_components WHERE component_code = ? AND status = 'ACTIVE'",
             Long.class, componentCode
         );
 
-        String compName = jdbcTemplate.queryForObject(
+        String compName = findOne(
             "SELECT component_name FROM public.salary_components WHERE component_code = ?",
             String.class, componentCode
         );
@@ -937,9 +961,63 @@ public class StagingPayrollService {
         return true;
     }
 
+    /**
+     * Reads a wide-layout component cell. Returns null when the cell is empty,
+     * which is the normal case for most components, so a zero and a negative
+     * can still be told apart from "not filled in".
+     */
+    private BigDecimal readWideAmount(Row row, int colIdx) {
+        Cell cell = row.getCell(colIdx, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
+        if (cell == null || cell.getCellType() == CellType.BLANK) {
+            return null;
+        }
+        return readAmountFromCell(row, colIdx);
+    }
+
+    private boolean hasEmployeeIdentity(String hrmsId, String employeeName,
+            String aadhaar, String pan, String contact) {
+        return isFilled(hrmsId) || isFilled(employeeName) || isFilled(aadhaar)
+                || isFilled(pan) || isFilled(contact);
+    }
+
+    private boolean isFilled(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    /**
+     * Records a row the operator must fix instead of dropping it, so the
+     * imported payroll can never be silently smaller than the uploaded sheet.
+     */
+    private void insertStagingError(UUID headerId, int rowIndex, String hrmsId, String aadhaar,
+            String pan, String contact, String employeeName,
+            String division, String divisionCode, String componentCode,
+            String validationStatus, String message, LocalDate effectiveFrom) {
+
+        jdbcTemplate.update(
+            "INSERT INTO public.staging_payroll_details " +
+            "(header_id, row_index, raw_hrms_id, raw_aadhaar, raw_pan, raw_contact, " +
+            " raw_employee_name, raw_division, raw_division_code, component_code, category, " +
+            " amount, effective_from, validation_status, error_details, is_excluded, created_at, updated_at) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, false, NOW(), NOW())",
+            headerId, rowIndex, hrmsId, aadhaar, pan, contact, employeeName,
+            division, divisionCode, componentCode, null, null, effectiveFrom,
+            validationStatus, "{\"error\": \"" + message.replace("\"", "'") + "\"}"
+        );
+    }
+
+    /**
+     * Reads at most one value, returning null when the lookup finds nothing.
+     * {@code queryForObject} throws when there is no row, which turned every
+     * "no match yet" branch into a crash instead of a fallback.
+     */
+    private <T> T findOne(String sql, Class<T> type, Object... args) {
+        List<T> rows = jdbcTemplate.queryForList(sql, type, args);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     private String getComponentCategory(String componentCode) {
-        String cat = jdbcTemplate.queryForObject(
-            "SELECT category FROM public.salary_components WHERE component_code = ?", 
+        String cat = findOne(
+            "SELECT category FROM public.salary_components WHERE component_code = ?",
             String.class, componentCode);
         return cat != null ? cat : "EARNING";
     }

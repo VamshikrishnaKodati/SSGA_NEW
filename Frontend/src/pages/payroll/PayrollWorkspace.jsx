@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import {
   divisionApi,
   employeeApi,
@@ -87,7 +87,7 @@ function Alert({ kind, children }) {
   )
 }
 
-export default function PayrollWorkspace({ user, onSessionExpired, onNavigate }) {
+export default function PayrollWorkspace({ user, onSessionExpired, onNavigate, initialBatchId, initialPeriodId, initialDivisionId }) {
   const authorities = useMemo(
     () => (Array.isArray(user.authorities) ? user.authorities : []),
     [user],
@@ -173,6 +173,9 @@ export default function PayrollWorkspace({ user, onSessionExpired, onNavigate })
 
       {activeTab === 'batches' && (
         <BatchesPanel
+          initialBatchId={initialBatchId}
+          initialPeriodId={initialPeriodId}
+          initialDivisionId={initialDivisionId}
           permissions={permissions}
           user={user}
           onSessionExpired={onSessionExpired}
@@ -333,12 +336,12 @@ function PeriodsPanel({ permissions, onSessionExpired }) {
   )
 }
 
-function BatchesPanel({ permissions, user, onSessionExpired, onNavigate }) {
+function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initialBatchId, initialPeriodId, initialDivisionId }) {
   const [periods, setPeriods] = useState([])
   const [divisions, setDivisions] = useState([])
-  const [periodId, setPeriodId] = useState('')
+  const [periodId, setPeriodId] = useState(() => /^[1-9]\d*$/.test(initialPeriodId || '') ? initialPeriodId : '')
   const [wingId, setWingId] = useState('')
-  const [divisionId, setDivisionId] = useState('')
+  const [divisionId, setDivisionId] = useState(() => /^[1-9]\d*$/.test(initialDivisionId || '') ? initialDivisionId : '')
   const [batches, setBatches] = useState([])
   const [batchSearch, setBatchSearch] = useState('')
   const [batchPage, setBatchPage] = useState(1)
@@ -702,6 +705,26 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate }) {
     }
   }
 
+  const openLinkedBatch = useEffectEvent(async id => {
+    const rows = await payrollApi.listBatches(selectedPeriod.id)
+    if (!rows.some(batch => String(batch.batchId) === id && String(batch.divisionId) === divisionId)) {
+      throw new Error('This batch is not available in the selected period and scope.')
+    }
+    setBatches(rows)
+    setBatchesLoaded(true)
+    await loadDetail(Number(id))
+  })
+  useEffect(() => {
+    if (!referenceLoading && /^[1-9]\d*$/.test(initialBatchId || '')) {
+      if (!validScope) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setError('The requested payroll period or division is unavailable in this scope.')
+        return
+      }
+      openLinkedBatch(initialBatchId).catch(error => handleError(error, setError, onSessionExpired))
+    }
+  }, [referenceLoading, validScope, initialBatchId, onSessionExpired])
+
   useEffect(() => {
     if (!selectedId) return undefined
 
@@ -993,7 +1016,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate }) {
 
     if (
       isMaker
-      && ['SUBMITTED', 'UNDER_REVIEW'].includes(status)
+      && ['SUBMITTED', 'UNDER_REVIEW', 'REJECTED', 'APPROVED', 'FINALIZED', 'REOPENED'].includes(status)
     ) {
       actions.push(
         <button

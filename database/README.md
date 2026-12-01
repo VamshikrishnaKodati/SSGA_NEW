@@ -94,3 +94,11 @@ recorded in `schema_migrations`. Never edit or replay applied migrations.
 
 `schema_migrations` is created by `15_statement_reissue_permission.sql` and
 backfilled with `14`, then records `15`, `16`, `17` and `18`.
+
+## Isolated integration and pending scope hardening
+
+See [integration testing](../Docs/integration-testing.md) for the disposable database runner and synthetic fixtures. The default run copies the installed schema; `--clean` builds an empty database from `bootstrap-manifest.txt`, `seed_reference_identity.sql` and the integration fixtures, then clears the reference rows with `integration/reset-reference-data.sql`. The manifest records the reviewed order and every excluded reset/demo/shared-data script; do not apply the whole folder.
+
+`55_import_scope_snapshot.sql` is a new, additive migration tested only on disposable copies. It binds new imports to server-derived immutable upload scope and restricts jobs and related records. Existing jobs have unknown scope and become inaccessible to non-organization callers until a separately reviewed provenance backfill. Review that compatibility impact before applying it to an existing database. Do not auto-replay historical reset scripts.
+
+`56_import_contract_versions.sql` is also additive and not yet applied to the existing database. Its contract literals must match `backend/src/main/resources/import-contract.json`; the current value is 3.

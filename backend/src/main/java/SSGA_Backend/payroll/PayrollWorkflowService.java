@@ -63,7 +63,7 @@ public class PayrollWorkflowService {
                 UPDATE public.salary_transactions
                 SET status = 'VERIFIED'
                 WHERE payroll_batch_id = ?
-                  AND status NOT IN ('VERIFIED', 'ON_HOLD')
+                  AND status NOT IN ('VERIFIED', 'ON_HOLD', 'TRANSFERRED')
                 """,
                 batchId
         );
@@ -102,7 +102,7 @@ public class PayrollWorkflowService {
                 """
                 UPDATE public.salary_transactions
                 SET status = 'ON_HOLD', hold_reason = ?, held_by = ?, held_at = now()
-                WHERE id = ? AND payroll_batch_id = ? AND status <> 'ON_HOLD'
+                WHERE id = ? AND payroll_batch_id = ? AND status NOT IN ('ON_HOLD', 'TRANSFERRED')
                 """,
                 why,
                 currentUserId(),
@@ -205,12 +205,24 @@ public class PayrollWorkflowService {
         int verified = verifiedCount(batchId);
 
         if (total == 0) {
+            // A batch that pays nobody must never look like a successful run.
             int held = heldCount(batchId);
+            int transferred = transferredCount(batchId);
 
-            throw conflict(held > 0
-                    ? "Every row in this batch is on hold (" + held
-                            + "). Release a row before submitting."
-                    : "The batch has no salary transactions to submit.");
+            if (held > 0) {
+                throw conflict("No payable employees. " + held
+                        + " row(s) are on hold — release or transfer them "
+                        + "before submitting.");
+            }
+
+            if (transferred > 0) {
+                throw conflict("No payable employees. " + transferred
+                        + " row(s) were transferred to a supplementary run. Add "
+                        + "eligible employees before submitting.");
+            }
+
+            throw conflict("No payable employees. Add or transfer eligible "
+                    + "employees before submitting.");
         }
 
         if (verified < total) {
@@ -630,7 +642,7 @@ public class PayrollWorkflowService {
                 LEFT JOIN public.salary_transaction_lines l
                   ON l.salary_transaction_id = st.id
                 WHERE st.payroll_batch_id = ?
-                  AND st.status <> 'ON_HOLD'
+                  AND st.status NOT IN ('ON_HOLD', 'TRANSFERRED')
                 GROUP BY st.id, st.hrms_id_snapshot, st.name_snapshot,
                          st.status, st.gross_salary, st.total_deductions,
                          st.net_salary
@@ -830,7 +842,7 @@ public class PayrollWorkflowService {
                            count(*)::int AS employees
                     FROM public.salary_transactions
                     WHERE payroll_batch_id = ?
-                      AND status <> 'ON_HOLD'
+                      AND status NOT IN ('ON_HOLD', 'TRANSFERRED')
                 ) agg
                 WHERE b.id = ?
                 """,
@@ -859,6 +871,19 @@ public class PayrollWorkflowService {
         return value == null ? 0 : value;
     }
 
+    private int transferredCount(long batchId) {
+        Integer value = jdbcTemplate.queryForObject(
+                """
+                SELECT count(*) FROM public.salary_transactions
+                WHERE payroll_batch_id = ? AND status = 'TRANSFERRED'
+                """,
+                Integer.class,
+                batchId
+        );
+
+        return value == null ? 0 : value;
+    }
+
     private int verifiedCount(long batchId) {
         Integer value = jdbcTemplate.queryForObject(
                 """
@@ -876,7 +901,7 @@ public class PayrollWorkflowService {
         Integer value = jdbcTemplate.queryForObject(
                 """
                 SELECT count(*) FROM public.salary_transactions
-                WHERE payroll_batch_id = ? AND status <> 'ON_HOLD'
+                WHERE payroll_batch_id = ? AND status NOT IN ('ON_HOLD', 'TRANSFERRED')
                 """,
                 Integer.class,
                 batchId

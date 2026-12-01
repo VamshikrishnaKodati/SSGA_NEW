@@ -28,6 +28,7 @@ public class ImportMappingProfileService {
 
     private static final Set<String> TYPES = Set.of(
             "EMPLOYEE_MASTER",
+            "EMPLOYEE_MASTER_AND_COMPONENTS",
             "SALARY_ENTITLEMENTS",
             "PAYROLL_HISTORY",
             "SALARY_REVISIONS"
@@ -93,12 +94,10 @@ public class ImportMappingProfileService {
         String signature = requireSignature(request.structureSignature());
 
         int schemaVersion = request.schemaVersion() == null
-                ? 1
+                ? ImportContract.version()
                 : request.schemaVersion();
 
-        if (schemaVersion < 1) {
-            throw badRequest("schemaVersion must be positive.");
-        }
+        ImportContract.requireVersion(schemaVersion);
 
         String mappingJson = writeJson(request.columnMapping());
         String optionsJson = writeJson(request.options());
@@ -142,7 +141,9 @@ public class ImportMappingProfileService {
             throw badRequest("A valid profile and update are required.");
         }
 
+        ImportContract.requireVersion(request.schemaVersion());
         ImportMappingProfileResponse existing = findById(id, null);
+        if (existing.schemaVersion() != ImportContract.version()) throw badRequest("Create a new profile after reviewing the changed import contract.");
 
         String name = request.name() == null
                 ? existing.name()

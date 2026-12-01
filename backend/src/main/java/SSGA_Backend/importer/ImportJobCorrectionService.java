@@ -88,6 +88,7 @@ public class ImportJobCorrectionService {
 
         SsgaPrincipal user = currentUser();
         rlsContext.setCurrentUser();
+        ImportJobMutationGuard.lockEditable(jdbcTemplate, jobId);
 
         Map<String, Object> record = requireSheet(jobId, sheetIndex, user);
         String jobStatus = (String) record.get("job_status");

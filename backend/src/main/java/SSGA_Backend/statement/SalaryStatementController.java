@@ -52,7 +52,8 @@ public class SalaryStatementController {
     @PreAuthorize(
             "hasRole('SYS_ADMIN') "
             + "or hasAuthority('statement.view') "
-            + "or hasAuthority('statement.download')"
+            + "or hasAuthority('statement.download') "
+            + "or hasAuthority('payslip.view_self')"
     )
     public ResponseEntity<List<SalaryStatementResponse>> list(
             @RequestParam(required = false) Long periodId,
@@ -67,7 +68,8 @@ public class SalaryStatementController {
     @PreAuthorize(
             "hasRole('SYS_ADMIN') "
             + "or hasAuthority('statement.view') "
-            + "or hasAuthority('statement.download')"
+            + "or hasAuthority('statement.download') "
+            + "or hasAuthority('payslip.view_self')"
     )
     public ResponseEntity<SalaryStatementDetail> detail(
             @PathVariable long statementId
@@ -78,7 +80,8 @@ public class SalaryStatementController {
     @GetMapping("/api/statements/{statementId}/download")
     @PreAuthorize(
             "hasRole('SYS_ADMIN') "
-            + "or hasAuthority('statement.download')"
+            + "or hasAuthority('statement.download') "
+            + "or hasAuthority('payslip.view_self')"
     )
     public ResponseEntity<byte[]> download(@PathVariable long statementId) {
         SalaryStatementService.StatementFile file =

@@ -159,6 +159,14 @@ public class SalaryExcelParser {
             Row row = sheet.getRow(rowIndex);
             if (row == null) continue;
 
+            // A header row is text. Amounts are numbers, so a row containing one
+            // is data: without this a data row like
+            // "HR001, Anil, BASIC_PAY, 50000" outscored the real header row on
+            // keyword matches alone and was read as the header. Text-formatted
+            // amounts count too, because many government exports store every
+            // column as text and the parser reads those values fine.
+            if (containsAmountLikeCell(row, formatter)) continue;
+
             List<String> headers = readRowHeaders(row, formatter);
             if (headers.size() < 3) continue; // Need at least some columns
 
@@ -536,6 +544,29 @@ public class SalaryExcelParser {
             if (row != null && !isBlankRow(row)) count++;
         }
         return count;
+    }
+
+    /**
+     * True when the row holds a value that can only be data, not a column heading:
+     * a real number, or text that parses as one (government exports store amounts
+     * as text). A row that trips this is never a header row.
+     */
+    private boolean containsAmountLikeCell(Row row, DataFormatter formatter) {
+        for (int i = 0; i < row.getLastCellNum(); i++) {
+            Cell cell = row.getCell(i, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
+            if (cell == null) continue;
+            if (cell.getCellType() == CellType.NUMERIC) return true;
+            if (cell.getCellType() != CellType.STRING) continue;
+            String value = formatter.formatCellValue(cell).trim();
+            if (value.isEmpty()) continue;
+            try {
+                new BigDecimal(value.replace(",", ""));
+                return true;
+            } catch (NumberFormatException ignored) {
+                // not an amount
+            }
+        }
+        return false;
     }
 
     private List<String> readRowHeaders(Row row, DataFormatter formatter) {

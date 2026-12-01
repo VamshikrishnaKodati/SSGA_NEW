@@ -20,7 +20,8 @@ public record ImportJobAnalysisResponse(
             int columnCount,
             String suggestedType,
             List<String> headers,
-            String note
+            String note,
+            String suggestedLayout
     ) {
     }
 }

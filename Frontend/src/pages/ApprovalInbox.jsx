@@ -13,6 +13,7 @@ import {
   DataTable,
   DefinitionList,
   Drawer,
+  ErrorState,
   Icon,
   LoadingState,
   PageHeader,
@@ -183,7 +184,7 @@ export default function ApprovalInbox({ user, ability, onSessionExpired, onNavig
           {batches.loading ? (
             <LoadingState rows={5} />
           ) : batches.error ? (
-            <div className="panel-body"><Alert kind="error">{batches.error}</Alert></div>
+            <ErrorState description={batches.error} onRetry={batches.reload} />
           ) : (
             <DataTable
               columns={[
@@ -226,7 +227,7 @@ export default function ApprovalInbox({ user, ability, onSessionExpired, onNavig
           {imports.loading ? (
             <div className="panel-body"><LoadingState rows={3} /></div>
           ) : imports.error ? (
-            <div className="panel-body"><Alert kind="error">{imports.error}</Alert></div>
+            <ErrorState description={imports.error} onRetry={imports.reload} />
           ) : (
             <DataTable
               columns={[

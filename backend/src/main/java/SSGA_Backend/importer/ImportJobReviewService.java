@@ -46,6 +46,9 @@ public class ImportJobReviewService {
         SsgaPrincipal user = currentUser();
         rlsContext.setCurrentUser();
 
+        // No uploaded_by filter here: RLS on import_jobs already restricts the row
+        // to the uploader, an explicit assignee, or an approver. Hard-coding
+        // uploaded_by = caller made the summary 500 for every collaborator.
         Map<String, Object> job = jdbcTemplate.queryForMap(
                 """
                 SELECT
@@ -70,11 +73,9 @@ public class ImportJobReviewService {
                        ON s.import_job_id = j.id
                       AND s.confirmed_type IS NOT NULL
                 WHERE j.id = ?
-                  AND j.uploaded_by = ?
                 GROUP BY j.id
                 """,
-                jobId,
-                user.getUserId()
+                jobId
         );
 
         BigDecimal earnings = decimal(job.get("earnings"));

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createAbility, primaryRoleLabel, visibleNav } from '../lib/permissions.js'
+import { assignmentScope } from '../lib/dashboardWork.js'
 import { useWorkflowNotifications } from '../lib/useWorkflowNotifications.js'
 import { authApi } from '../services/api.js'
 import { ConfirmDialog, Icon } from './ui.jsx'
@@ -71,13 +72,15 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
 
-  const activeRoute = allowedIds.includes(route) ? route : 'dashboard'
+  const routeId = route.split('?')[0]
+  const activeRoute = allowedIds.includes(routeId) ? routeId : 'dashboard'
+  const routeParams = new URLSearchParams(route.split('?')[1] || '')
 
   useEffect(() => {
-    if (route !== activeRoute) {
+    if (routeId !== activeRoute) {
       navigateTo(activeRoute)
     }
-  }, [route, activeRoute])
+  }, [routeId, activeRoute])
 
   const activeItem = groups
     .flatMap((group) => group.items)
@@ -109,7 +112,10 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
 
   const notifications = useWorkflowNotifications(user, ability, !switchingRole, onSessionExpired)
   const pendingCount = notifications.items.filter(item => item.actionable).length
-  const pageProps = { user, ability, onSessionExpired, onNavigate: navigate, notifications }
+  const pageProps = { user, ability, onSessionExpired, onNavigate: navigate, notifications,
+    initialJobId: routeParams.get('jobId'), initialBatchId: routeParams.get('batchId'),
+    initialPeriodId: routeParams.get('periodId'), initialDivisionId: routeParams.get('divisionId'),
+  }
 
   return (
     <div className="shell">
@@ -195,7 +201,7 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
               >
                 {user.assignments.map((assignment) => (
                   <option key={assignment.assignmentId} value={assignment.assignmentId}>
-                    {assignment.roleName} · {assignment.scopeLabel}
+                    {assignment.roleName} · {assignmentScope(assignment)}
                   </option>
                 ))}
               </select>
@@ -203,7 +209,7 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
           ) : (
             <span className="shell-role-pill">
               <Icon name="shield" size={13} />
-              {primaryRoleLabel(user)} · {user.activeAssignment?.scopeLabel || 'Assigned scope'}
+              {user.activeAssignment?.roleName || primaryRoleLabel(user)} · {assignmentScope(user.activeAssignment)}
             </span>
           )}
 
@@ -216,7 +222,7 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
           {roleSwitchError && (
             <div className="shell-role-error" role="alert">{roleSwitchError}</div>
           )}
-          <PageComponent {...pageProps} />
+          <PageComponent key={`${user.activeAssignmentId}:${route}`} {...pageProps} />
         </main>
       </div>
 
@@ -226,9 +232,13 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
         description="Signing out ends this browser session"
         confirmLabel="Sign out"
         onCancel={() => setConfirmSignOut(false)}
-        onConfirm={() => {
+        onConfirm={async () => {
           setConfirmSignOut(false)
-          onSignOut()
+          try {
+            await onSignOut()
+          } catch (requestError) {
+            setRoleSwitchError(requestError.message || 'Unable to sign out. Please retry.')
+          }
         }}
       />
     </div>

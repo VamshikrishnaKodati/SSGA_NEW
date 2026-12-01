@@ -13,8 +13,6 @@ import java.util.Map;
  */
 final class DivisionMatcher {
 
-    private static final int MIN_SCORE = 80;
-
     private static final Map<String, String> ROMAN_NUMERALS = Map.ofEntries(
             Map.entry("I", "1"),
             Map.entry("II", "2"),
@@ -84,33 +82,7 @@ final class DivisionMatcher {
             return new Resolution(-1, true);
         }
 
-        Candidate best = null;
-        int bestScore = 0;
-        boolean tie = false;
-
-        for (Candidate division : divisions) {
-            int score = Math.max(
-                    similarity(wanted, compact(division.name())),
-                    similarity(wanted, compact(division.code()))
-            );
-
-            if (score > bestScore) {
-                best = division;
-                bestScore = score;
-                tie = false;
-            } else if (score == bestScore && score >= MIN_SCORE) {
-                tie = true;
-            }
-        }
-
-        if (best == null || bestScore < MIN_SCORE) {
-            return new Resolution(-1, false);
-        }
-        if (tie) {
-            return new Resolution(-1, true);
-        }
-
-        return new Resolution(best.id(), false);
+        return new Resolution(-1, false);
     }
 
     static String compact(String value) {
@@ -138,47 +110,4 @@ final class DivisionMatcher {
         return result.toString();
     }
 
-    private static int similarity(String left, String right) {
-        if (left.equals(right)) {
-            return 100;
-        }
-        if (left.isEmpty() || right.isEmpty()) {
-            return 0;
-        }
-
-        int max = Math.max(left.length(), right.length());
-        int distance = levenshtein(left, right);
-
-        return (int) Math.round(100.0 * (max - distance) / max);
-    }
-
-    private static int levenshtein(String left, String right) {
-        int[] previous = new int[right.length() + 1];
-        int[] current = new int[right.length() + 1];
-
-        for (int index = 0; index <= right.length(); index++) {
-            previous[index] = index;
-        }
-
-        for (int leftIndex = 1; leftIndex <= left.length(); leftIndex++) {
-            current[0] = leftIndex;
-
-            for (int rightIndex = 1; rightIndex <= right.length(); rightIndex++) {
-                int cost = left.charAt(leftIndex - 1)
-                        == right.charAt(rightIndex - 1) ? 0 : 1;
-
-                current[rightIndex] = Math.min(
-                        Math.min(current[rightIndex - 1] + 1,
-                                previous[rightIndex] + 1),
-                        previous[rightIndex - 1] + cost
-                );
-            }
-
-            int[] swap = previous;
-            previous = current;
-            current = swap;
-        }
-
-        return previous[right.length()];
-    }
 }

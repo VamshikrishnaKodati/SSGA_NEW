@@ -194,6 +194,20 @@ public final class ColumnMappingCatalog {
         );
         map.put("EMPLOYEE_MASTER_AND_COMPONENTS", employeeMasterAndComponents);
 
+        List<FieldSpec> employeesAndMonthlyPayroll = new ArrayList<>(
+                employeeMasterAndComponents.stream()
+                        .filter(spec -> !Set.of("effectiveFrom", "effectiveTo")
+                                .contains(spec.key()))
+                        .toList());
+        employeesAndMonthlyPayroll.add(f("gross", "Gross Earnings", NUMBER, false,
+                "GROSS", "GROSS SALARY", "GROSS PAY", "GROSS EARNINGS"));
+        employeesAndMonthlyPayroll.add(f("totalDeductions", "Total deductions", NUMBER, false,
+                "TOTAL DEDUCTIONS", "TOTAL DEDUCTION", "DEDUCTIONS", "TOTAL DED"));
+        employeesAndMonthlyPayroll.add(f("net", "Net Pay", NUMBER, false,
+                "NET", "NET SALARY", "NET PAY"));
+        map.put("EMPLOYEES_AND_MONTHLY_PAYROLL",
+                List.copyOf(employeesAndMonthlyPayroll));
+
         map.put("SALARY_ENTITLEMENTS", List.of(
                 f("employeeCode", "Employee code", TEXT, true,
                         "EMP CODE", "EMPCODE", "EMPLOYEE CODE", "EMPLOYEE CODE NO",
@@ -277,7 +291,7 @@ public final class ColumnMappingCatalog {
                 f("amount", "Amount", NUMBER, false,
                         "AMOUNT", "VALUE", "AMT"),
                 f("gross", "Gross", NUMBER, false,
-                        "GROSS", "GROSS SALARY", "GROSS PAY"),
+                        "GROSS", "GROSS SALARY", "GROSS PAY", "GROSS EARNINGS"),
                 f("totalDeductions", "Total deductions", NUMBER, false,
                         "TOTAL DEDUCTIONS", "TOTAL DEDUCTION", "DEDUCTIONS", "TOTAL DED"),
                 f("net", "Net", NUMBER, false,
@@ -382,12 +396,18 @@ public final class ColumnMappingCatalog {
             normalizedToOriginal.putIfAbsent(normalized, header);
         }
 
+        Map<String, String> templateLabels = new LinkedHashMap<>();
+        for (var field : ImportContract.operation(type).get("fields")) {
+            templateLabels.put(field.get("key").asText(), normalize(field.get("label").asText()));
+        }
         List<SheetField> result = new ArrayList<>(specs.size());
 
         for (FieldSpec spec : specs) {
             LinkedHashSet<String> matches = new LinkedHashSet<>();
 
-            for (String alias : spec.aliases()) {
+            Set<String> aliases = new LinkedHashSet<>(spec.aliases());
+            if (templateLabels.containsKey(spec.key())) aliases.add(templateLabels.get(spec.key()));
+            for (String alias : aliases) {
                 Integer count = normalizedCounts.get(alias);
 
                 if (count == null || count == 0) {
@@ -411,7 +431,7 @@ public final class ColumnMappingCatalog {
             if (matches == null || matches.size() > 1) {
                 result.add(new SheetField(
                         spec.key(), spec.label(), null, REVIEW,
-                        "More than one column matches this field — confirm the correct source column.",
+                        "More than one column matches this field â€” confirm the correct source column.",
                         spec.identifier()
                 ));
                 continue;
@@ -438,7 +458,7 @@ public final class ColumnMappingCatalog {
                         + " while the field expects " + spec.type() + ".";
             } else if (spec.identifier()) {
                 confidence = REVIEW;
-                reason = "Identifier or classification field — human confirmation required.";
+                reason = "Identifier or classification field â€” human confirmation required.";
             } else {
                 confidence = HIGH;
                 reason = "Exact alias match; sampled values look like " + spec.type() + ".";

@@ -27,9 +27,11 @@ public class ImportJobProgressService {
         this.rlsContext = rlsContext;
     }
 
+    // Must join the caller's transaction: a separate transaction blocks on the
+    // import_jobs foreign key while the import still has that row uncommitted.
     @Transactional(
             transactionManager = "dataSourceTransactionManager",
-            propagation = Propagation.REQUIRES_NEW
+            propagation = Propagation.MANDATORY
     )
     public void recordProgress(
             long jobId,

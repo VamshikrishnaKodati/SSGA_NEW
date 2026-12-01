@@ -32,6 +32,7 @@ public class ImportJobSheetMappingService {
     private static final Set<String> SUPPORTED_TYPES = Set.of(
             "EMPLOYEE_MASTER",
             "EMPLOYEE_MASTER_AND_COMPONENTS",
+            "EMPLOYEES_AND_MONTHLY_PAYROLL",
             "SALARY_ENTITLEMENTS",
             "PAYROLL_HISTORY",
             "SALARY_REVISIONS",
@@ -98,6 +99,7 @@ public class ImportJobSheetMappingService {
         }
 
         rlsContext.setCurrentUser();
+        ImportJobMutationGuard.lockEditable(jdbcTemplate, jobId);
 
         List<Map<String, Object>> records =
                 jdbcTemplate.queryForList(
@@ -164,6 +166,7 @@ public class ImportJobSheetMappingService {
         validateRequiredMappings(type, columns, options);
 
         Map<String, Object> storedMapping = new LinkedHashMap<>();
+        storedMapping.put("contractVersion", ImportContract.version());
         storedMapping.put("columns", columns);
         storedMapping.put("options", options);
 
@@ -272,52 +275,7 @@ public class ImportJobSheetMappingService {
             Map<String, Object> submitted
     ) {
 
-        Set<String> allowedKeys = switch (type) {
-            case "EMPLOYEE_MASTER" -> Set.of(
-                    "employeeCode", "hrmsId", "employeeName",
-                    "designation", "wing", "division", "divisionId",
-                    "dateOfJoining", "dateOfBirth", "employmentType",
-                    "payScale", "basicPay", "contact", "pan",
-                    "aadhaar", "pf", "nps", "gpf", "email",
-                    "employeeStatus", "bankAccount",
-                    "ifscCode", "bankName", "branch"
-            );
-            case "EMPLOYEE_MASTER_AND_COMPONENTS" -> Set.of(
-                    "employeeCode", "hrmsId", "employeeName",
-                    "designation", "wing", "division", "divisionId",
-                    "dateOfJoining", "dateOfBirth", "employmentType",
-                    "payScale", "contact", "pan",
-                    "aadhaar", "pf", "nps", "gpf", "email",
-                    "employeeStatus", "bankAccount",
-                    "ifscCode", "bankName", "branch",
-                    "effectiveFrom", "effectiveTo",
-                    "componentCode", "componentName", "category",
-                    "amount", "componentColumns"
-            );
-            case "SALARY_ENTITLEMENTS" -> Set.of(
-                    "employeeCode", "hrmsId", "aadhaar", "pan", "contact", "email",
-                    "pf", "nps", "gpf", "employeeName",
-                    "division", "divisionId", "effectiveFrom",
-                    "effectiveTo", "componentCode", "componentName",
-                    "category", "amount", "componentColumns"
-            );
-            case "PAYROLL_HISTORY" -> Set.of(
-                    "employeeCode", "hrmsId", "aadhaar", "pan", "contact", "email",
-                    "pf", "nps", "gpf", "employeeName",
-                    "division", "divisionId", "period",
-                    "payrollMonth", "payrollYear", "componentCode",
-                    "componentName", "category", "amount",
-                    "gross", "totalDeductions", "net",
-                    "transactionStatus", "componentColumns"
-            );
-            case "SALARY_REVISIONS" -> Set.of(
-                    "employeeCode", "hrmsId", "aadhaar", "pan", "contact", "email",
-                    "pf", "nps", "gpf", "employeeName",
-                    "effectiveFrom", "componentCode", "componentName",
-                    "oldAmount", "newAmount", "amount", "reason"
-            );
-            default -> Set.of();
-        };
+        Set<String> allowedKeys = ImportContract.keys(type, "fields");
 
         Map<String, Object> result = new LinkedHashMap<>();
         Set<String> usedHeaders = new HashSet<>();
@@ -388,6 +346,7 @@ public class ImportJobSheetMappingService {
                                 FROM public.salary_components
                                 WHERE component_code = ?
                                   AND status = 'ACTIVE'
+                                  AND calculation_type <> 'SUMMARY'
                             )
                             """,
                             Boolean.class,
@@ -464,23 +423,8 @@ public class ImportJobSheetMappingService {
             Map<String, Object> submitted
     ) {
 
-        Set<String> allowedOptions = switch (type) {
-            case "EMPLOYEE_MASTER" -> Set.of("dateFormat");
-            case "EMPLOYEE_MASTER_AND_COMPONENTS" -> Set.of(
-                    "layout", "dateFormat", "effectiveFromDefault"
-            );
-            case "SALARY_ENTITLEMENTS" -> Set.of(
-                    "layout", "dateFormat", "effectiveFromDefault"
-            );
-            case "PAYROLL_HISTORY" -> Set.of(
-                    "layout", "dateFormat",
-                    "periodYearDefault", "periodMonthDefault"
-            );
-            case "SALARY_REVISIONS" -> Set.of(
-                    "dateFormat", "effectiveFromDefault"
-            );
-            default -> Set.of();
-        };
+        Set<String> allowedOptions = new HashSet<>(ImportContract.keys(type, "options"));
+        allowedOptions.add("contractVersion");
 
         Map<String, Object> result = new LinkedHashMap<>();
 
@@ -506,6 +450,9 @@ public class ImportJobSheetMappingService {
             result.put(key, value);
         }
 
+        ImportContract.requireVersion(result.get("contractVersion"));
+        result.put("contractVersion", ImportContract.version());
+        if (result.containsKey("layout")) result.put("layout", result.get("layout").toString().trim().toUpperCase(Locale.ROOT));
         Object effectiveFrom = result.get("effectiveFromDefault");
 
         if (effectiveFrom != null) {
@@ -564,133 +511,7 @@ public class ImportJobSheetMappingService {
                 || columns.containsKey("gpf");
     }
 
-    private void validateRequiredMappings(
-            String type,
-            Map<String, Object> columns,
-            Map<String, Object> options
-    ) {
-
-        if (type.equals("SKIP") || type.equals("REFERENCE_ONLY")) {
-            return;
-        }
-
-        boolean hasEmployeeIdentity =
-                hasEmployeeIdentifier(columns);
-
-        if (type.equals("EMPLOYEE_MASTER")) {
-            if (!hasEmployeeIdentity
-                    || !columns.containsKey("employeeName")) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Employee master mapping requires employeeCode or "
-                                + "hrmsId and employeeName."
-                );
-            }
-
-            return;
-        }
-
-        if (type.equals("EMPLOYEE_MASTER_AND_COMPONENTS")) {
-            boolean longLayout =
-                    columns.containsKey("componentCode")
-                            && columns.containsKey("amount");
-
-            boolean wideLayout =
-                    columns.containsKey("componentColumns");
-
-            if (!hasEmployeeIdentity
-                    || !columns.containsKey("employeeName")
-                    || !(longLayout || wideLayout)) {
-
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Employee master + salary components require "
-                                + "employeeCode or hrmsId, employeeName, "
-                                + "either componentCode plus amount or "
-                                + "componentColumns."
-                );
-            }
-
-            return;
-        }
-
-        if (type.equals("SALARY_ENTITLEMENTS")) {
-            boolean longLayout =
-                    columns.containsKey("componentCode")
-                            && columns.containsKey("amount");
-
-            boolean wideLayout =
-                    columns.containsKey("componentColumns");
-
-            if (!hasEmployeeIdentity
-                    || !(longLayout || wideLayout)) {
-
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Salary entitlements require employeeCode or "
-                                + "hrmsId, either componentCode plus amount "
-                                + "or componentColumns."
-                );
-            }
-
-            return;
-        }
-
-        if (type.equals("PAYROLL_HISTORY")) {
-            boolean hasPeriod =
-                    columns.containsKey("period")
-                    || (
-                        columns.containsKey("payrollYear")
-                        && columns.containsKey("payrollMonth")
-                    )
-                    || (
-                        options.containsKey("periodYearDefault")
-                        && options.containsKey("periodMonthDefault")
-                    );
-
-            boolean longLayout =
-                    columns.containsKey("componentCode")
-                            && columns.containsKey("amount");
-
-            boolean wideLayout =
-                    columns.containsKey("componentColumns");
-
-            if (!hasEmployeeIdentity
-                    || !hasPeriod
-                    || !(longLayout || wideLayout)) {
-
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Payroll history requires an employee identifier, "
-                                + "a payroll period, and component/amount "
-                                + "columns or componentColumns."
-                );
-            }
-
-            return;
-        }
-
-        if (type.equals("SALARY_REVISIONS")) {
-            boolean hasAmount =
-                    columns.containsKey("newAmount")
-                            || columns.containsKey("amount");
-
-            boolean hasEffectiveDate =
-                    columns.containsKey("effectiveFrom")
-                            || options.containsKey("effectiveFromDefault");
-
-            if (!hasEmployeeIdentity
-                    || !columns.containsKey("componentCode")
-                    || !hasAmount
-                    || !hasEffectiveDate) {
-
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Salary revisions require an employee identifier, "
-                                + "componentCode, newAmount or amount, "
-                                + "and an effective date."
-                );
-            }
-        }
+    private void validateRequiredMappings(String type, Map<String, Object> columns, Map<String, Object> options) {
+        ImportContract.validate(type, columns, options);
     }
 }

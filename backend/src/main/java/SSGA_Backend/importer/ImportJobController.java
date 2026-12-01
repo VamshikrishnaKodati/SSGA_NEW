@@ -156,9 +156,10 @@ public class ImportJobController {
     )
     public ResponseEntity<ImportJobSheetAutoMapResponse> autoMap(
             @PathVariable long jobId,
-            @PathVariable int sheetIndex
+            @PathVariable int sheetIndex,
+            @RequestParam(required = false) String importType
     ) throws Exception {
-        return ResponseEntity.ok(autoMapService.autoMap(jobId, sheetIndex));
+        return ResponseEntity.ok(autoMapService.autoMap(jobId, sheetIndex, importType));
     }
 
     @GetMapping("/{jobId}/sheets/{sheetIndex}/preview")
@@ -287,6 +288,15 @@ public class ImportJobController {
         return ResponseEntity.ok(reviewService.summary(jobId));
     }
 
+    @GetMapping("/{jobId}/workflow")
+    @PreAuthorize("hasRole('SYS_ADMIN') or hasAuthority('import.manage') "
+            + "or hasAuthority('payroll.prepare') or hasAuthority('employee.create') "
+            + "or hasAuthority('salary.manage') or hasAuthority('payroll.approve') "
+            + "or hasAuthority('payroll.finalize')")
+    public ResponseEntity<ImportJobWorkflowResponse> workflow(@PathVariable long jobId) {
+        return ResponseEntity.ok(workflowService.workflow(jobId));
+    }
+
     @GetMapping("/{jobId}/events")
     @PreAuthorize(
             "hasRole('SYS_ADMIN') "
@@ -329,10 +339,10 @@ public class ImportJobController {
         return ResponseEntity.ok(workflowService.submit(jobId));
     }
 
-    @PostMapping("/{jobId}/approve")
+@PostMapping("/{jobId}/approve")
     @PreAuthorize(
-            "hasRole('SYS_ADMIN') "
-            + "or hasAuthority('payroll.approve')"
+            "hasRole('APPROVING_AUTH') "
+                    + "or hasAuthority('payroll.approve')"
     )
     public ResponseEntity<ImportJobWorkflowResponse> approve(
             @PathVariable long jobId,
@@ -350,10 +360,10 @@ public class ImportJobController {
         }
     }
 
-    @PostMapping("/{jobId}/reject")
+@PostMapping("/{jobId}/reject")
     @PreAuthorize(
-            "hasRole('SYS_ADMIN') "
-            + "or hasAuthority('payroll.approve')"
+            "hasRole('APPROVING_AUTH') "
+                    + "or hasAuthority('payroll.approve')"
     )
     public ResponseEntity<ImportJobWorkflowResponse> reject(
             @PathVariable long jobId,
@@ -364,8 +374,8 @@ public class ImportJobController {
 
     @PostMapping("/{jobId}/finalize")
     @PreAuthorize(
-            "hasRole('SYS_ADMIN') "
-            + "or hasAuthority('payroll.finalize')"
+            "hasRole('FINANCE_FINALIZER') "
+                    + "or hasAuthority('payroll.finalize')"
     )
     public ResponseEntity<ImportJobWorkflowResponse> finalizeImport(
             @PathVariable long jobId

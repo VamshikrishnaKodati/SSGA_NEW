@@ -14,6 +14,13 @@ public record ImportJobSummaryResponse(
         Long submittedBy,
         String submittedAt,
         String approvers,
-        boolean returnedForCorrection
+        boolean returnedForCorrection,
+        WorkflowContext workflow
 ) {
+    public record WorkflowContext(
+            String periodStart, String periodEnd, String scopeLabel,
+            String uploadedByName, String submittedByName,
+            Long approvedBy, String approvedByName,
+            Long lastActorId, String lastActorName, String lastActedAt
+    ) {}
 }

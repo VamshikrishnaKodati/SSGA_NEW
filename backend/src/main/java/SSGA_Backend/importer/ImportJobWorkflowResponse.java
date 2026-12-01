@@ -16,6 +16,10 @@ public record ImportJobWorkflowResponse(
         BigDecimal importedAmountTotal,
         BigDecimal importedEarningsTotal,
         BigDecimal importedDeductionsTotal,
-        String message
+        String message,
+        String uploadedByName,
+        String submittedByName,
+        String approvedByName,
+        String finalizedByName
 ) {
 }

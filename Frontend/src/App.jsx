@@ -25,6 +25,12 @@ export default function App() {
     window.location.hash = '#/dashboard'
   }, [])
 
+  const handleSignOut = useCallback(async () => {
+    await authApi.logout()
+    setUser(null)
+    setSessionError('')
+  }, [])
+
   const handleSessionExpired = useCallback(() => {
     setUser(null)
     setSessionError('Your session has expired. Please sign in again.')
@@ -79,7 +85,7 @@ export default function App() {
           setUser(activeUser)
           window.location.hash = '#/dashboard'
         }}
-        onSignOut={() => setUser(null)}
+        onSignOut={handleSignOut}
       />
     )
   }
@@ -88,10 +94,7 @@ export default function App() {
     <AppShell
       user={user}
       onRoleChanged={setUser}
-      onSignOut={() => {
-        setUser(null)
-        setSessionError('')
-      }}
+      onSignOut={handleSignOut}
       onSessionExpired={handleSessionExpired}
     />
   )
@@ -155,7 +158,7 @@ function RoleAssignmentSelection({ user, onActivated, onSignOut }) {
                 <button className="btn" type="submit" disabled={!assignmentId || busy}>
                   {busy ? 'Activating…' : 'Continue'}
                 </button>
-                <button className="btn ghost" type="button" onClick={onSignOut} disabled={busy}>
+                <button className="btn ghost" type="button" onClick={() => onSignOut().catch(error => setError(error.message || 'Unable to sign out.'))} disabled={busy}>
                   Sign out
                 </button>
               </div>

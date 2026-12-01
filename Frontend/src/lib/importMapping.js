@@ -4,85 +4,38 @@
  * ImportJobSheetMappingService (allowed target fields, options, header rules).
  */
 
+import contract from '../../../backend/src/main/resources/import-contract.json' with { type: 'json' }
+
+export const IMPORT_CONTRACT = contract
+export const CONTRACT_VERSION = contract.version
 export const SHEET_TYPES = [
-  { value: 'EMPLOYEE_MASTER', label: 'New employee registration' },
-  { value: 'EMPLOYEE_MASTER_AND_COMPONENTS', label: 'New employee + salary components' },
-  { value: 'SALARY_ENTITLEMENTS', label: 'Existing employee salary update' },
-  { value: 'PAYROLL_HISTORY', label: 'Payroll history (component-detail rows)' },
-  { value: 'SALARY_REVISIONS', label: 'Salary revisions' },
+  ...contract.operations.map(({ type: value, label, available }) => ({ value, label, disabled: available === false })),
   { value: 'REFERENCE_ONLY', label: 'Reference only (no import)' },
   { value: 'SKIP', label: 'Skip this sheet' },
 ]
-
-export const TARGET_FIELDS = {
-  EMPLOYEE_MASTER: [
-    ['employeeCode', 'Employee code'], ['hrmsId', 'HRMS ID'], ['employeeName', 'Employee name'],
-    ['designation', 'Designation'], ['wing', 'Wing'], ['division', 'Division'], ['divisionId', 'Division ID'],
-    ['dateOfJoining', 'Date of joining'], ['dateOfBirth', 'Date of birth'], ['employmentType', 'Employment type'],
-    ['payScale', 'Pay scale'], ['basicPay', 'Basic pay'], ['contact', 'Contact'], ['pan', 'PAN'],
-    ['aadhaar', 'Aadhaar'], ['pf', 'PF number'], ['nps', 'NPS number'], ['gpf', 'GPF number'],
-    ['email', 'Email'], ['employeeStatus', 'Employee status'], ['bankAccount', 'Bank account'],
-    ['ifscCode', 'IFSC code'], ['bankName', 'Bank name'], ['branch', 'Branch'],
-  ],
-  EMPLOYEE_MASTER_AND_COMPONENTS: [
-    ['employeeCode', 'Employee code'], ['hrmsId', 'HRMS ID'], ['employeeName', 'Employee name'],
-    ['designation', 'Designation'], ['wing', 'Wing'], ['division', 'Division'], ['divisionId', 'Division ID'],
-    ['dateOfJoining', 'Date of joining'], ['dateOfBirth', 'Date of birth'], ['employmentType', 'Employment type'],
-    ['payScale', 'Pay scale'], ['contact', 'Contact'], ['pan', 'PAN'],
-    ['aadhaar', 'Aadhaar'], ['pf', 'PF number'], ['nps', 'NPS number'], ['gpf', 'GPF number'],
-    ['email', 'Email'], ['employeeStatus', 'Employee status'], ['bankAccount', 'Bank account'],
-    ['ifscCode', 'IFSC code'], ['bankName', 'Bank name'], ['branch', 'Branch'], ['effectiveFrom', 'Effective from'],
-    ['effectiveTo', 'Effective to'], ['componentCode', 'Component code'], ['componentName', 'Component name'],
-    ['category', 'Category'], ['amount', 'Amount'],
-  ],
-  SALARY_ENTITLEMENTS: [
-    ['employeeCode', 'Employee code'], ['hrmsId', 'HRMS ID'], ['employeeName', 'Employee name'],
-    ['division', 'Division'], ['divisionId', 'Division ID'], ['effectiveFrom', 'Effective from'],
-    ['effectiveTo', 'Effective to'], ['componentCode', 'Component code'], ['componentName', 'Component name'],
-    ['category', 'Category'], ['amount', 'Amount'],
-  ],
-  PAYROLL_HISTORY: [
-    ['employeeCode', 'Employee code'], ['hrmsId', 'HRMS ID'], ['employeeName', 'Employee name'],
-    ['division', 'Division'], ['divisionId', 'Division ID'], ['period', 'Period'],
-    ['payrollMonth', 'Payroll month'], ['payrollYear', 'Payroll year'], ['componentCode', 'Component code'],
-    ['componentName', 'Component name'], ['category', 'Category'], ['amount', 'Amount'],
-    ['gross', 'Gross'], ['totalDeductions', 'Total deductions'], ['net', 'Net'],
-    ['transactionStatus', 'Transaction status'],
-  ],
-  SALARY_REVISIONS: [
-    ['employeeCode', 'Employee code'], ['hrmsId', 'HRMS ID'], ['employeeName', 'Employee name'],
-    ['effectiveFrom', 'Effective from'], ['componentCode', 'Component code'], ['componentName', 'Component name'],
-    ['oldAmount', 'Old amount'], ['newAmount', 'New amount'], ['amount', 'Amount'], ['reason', 'Reason'],
-  ],
-}
-
-export const OPTION_FIELDS = {
-  EMPLOYEE_MASTER_AND_COMPONENTS: [
-    ['layout', 'Layout', 'select', ['LONG', 'WIDE']],
-    ['dateFormat', 'Date format', 'text'],
-    ['effectiveFromDefault', 'Default effective from (YYYY-MM-DD)', 'date'],
-  ],
-  SALARY_ENTITLEMENTS: [
-    ['layout', 'Layout', 'select', ['LONG', 'WIDE']],
-    ['dateFormat', 'Date format', 'text'],
-    ['effectiveFromDefault', 'Default effective from (YYYY-MM-DD)', 'date'],
-  ],
-  PAYROLL_HISTORY: [
-    ['layout', 'Layout', 'select', ['LONG', 'WIDE']],
-    ['dateFormat', 'Date format', 'text'],
-    ['periodYearDefault', 'Default period year', 'number'],
-    ['periodMonthDefault', 'Default period month', 'number'],
-  ],
-  EMPLOYEE_MASTER: [['dateFormat', 'Date format', 'text']],
-  SALARY_REVISIONS: [
-    ['dateFormat', 'Date format', 'text'],
-    ['effectiveFromDefault', 'Default effective from (YYYY-MM-DD)', 'date'],
-  ],
-}
-
-export const SUPPORTS_WIDE = new Set(['SALARY_ENTITLEMENTS', 'PAYROLL_HISTORY', 'EMPLOYEE_MASTER_AND_COMPONENTS'])
+export const TARGET_FIELDS = Object.fromEntries(contract.operations.map(op => [op.type, op.fields.map(f => [f.key, f.label])]))
+export const OPTION_FIELDS = Object.fromEntries(contract.operations.map(op => [op.type, op.options.map(f => [f.key, f.label, f.kind, f.choices])]))
+export const SUPPORTS_WIDE = new Set(contract.operations.filter(op => op.layouts.includes('WIDE')).map(op => op.type))
 export const VALIDATABLE_TYPE = 'SALARY_ENTITLEMENTS'
-export const VALIDATABLE_TYPES = new Set(['SALARY_ENTITLEMENTS', 'SALARY_REVISIONS', 'EMPLOYEE_MASTER', 'EMPLOYEE_MASTER_AND_COMPONENTS'])
+export const VALIDATABLE_TYPES = new Set(contract.operations.filter(op => op.available !== false).map(op => op.type))
+const operationFor = draft => contract.operations.find(op => op.type === draft?.type)
+const tokenPresent = (draft, token) => token === '$components'
+  ? (draft.components || []).some(c => c.code?.trim() && c.header)
+  : Boolean(token.startsWith('$') ? draft.options?.[token.slice(1)] : draft.columns?.[token])
+const activeGroups = draft => (operationFor(draft)?.groups || []).filter(g => !g.layout || g.layout === (draft.options?.layout || 'LONG'))
+export function fieldRequirement(draft, field) {
+  const groups = activeGroups(draft).filter(g => g.choices.some(c => c.includes(field)))
+  if (!groups.length) return 'Optional'
+  if (groups.some(g => g.choices.length === 1 && g.choices[0].length === 1)) return 'Required'
+  return groups.some(g => g.choices.some(c => !c.includes(field) && c.every(t => tokenPresent(draft, t)))) ? 'Alternative supplied' : 'One required alternative'
+}
+export function operationGuidance(draft) { return operationFor(draft)?.guidance || '' }
+
+export function preparationChecklist(type, layout = 'AUTO') {
+  return (operationFor({ type })?.preparation || [])
+    .filter(item => !item.layout || layout === 'AUTO' || item.layout === layout)
+    .map(item => item.message)
+}
 
 export const CONFIDENCE = {
   HIGH: 'HIGH',
@@ -92,62 +45,16 @@ export const CONFIDENCE = {
 
 export function validationBlocker(draft) {
   if (!draft?.type) return 'Choose an import purpose.'
-  if (!VALIDATABLE_TYPES.has(draft.type)) {
-    return 'The selected sheet type is read-only and cannot be validated for import.'
-  }
-
-  const columns = draft.columns || {}
-  const hasEmployeeIdentity = columns.employeeCode || columns.hrmsId
-  const hasEffectiveDate = columns.effectiveFrom || draft.options?.effectiveFromDefault
-  const hasWideComponents = (draft.components || []).some(
-    (component) => component.code?.trim() && component.header,
-  )
-
-  if (draft.type === 'EMPLOYEE_MASTER') {
-    if (!hasEmployeeIdentity) return 'Map HRMS ID or Employee code.'
-    if (!columns.employeeName) return 'Map Employee name.'
-    if (!columns.division && !columns.divisionId) return 'Map Division or Division ID.'
-    return ''
-  }
-
-  if (draft.type === 'EMPLOYEE_MASTER_AND_COMPONENTS') {
-    const layout = draft.options?.layout
-    if (layout !== 'LONG' && layout !== 'WIDE') {
-      return 'Select LONG or WIDE layout.'
-    }
-    if (!hasEmployeeIdentity) return 'Map HRMS ID or Employee code.'
-    if (!columns.employeeName) return 'Map Employee name.'
-    if (!columns.division && !columns.divisionId) return 'Map Division or Division ID.'
-    if (layout === 'LONG' && (!columns.componentCode || !columns.amount)) {
-      return 'Map Component code and Amount for LONG layout.'
-    }
-    if (layout === 'WIDE' && !hasWideComponents) {
-      return 'Map at least one recognized salary component column for WIDE layout.'
-    }
-    if (!hasEffectiveDate) {
-      return 'Map Effective from or set a default effective date.'
-    }
-    return ''
-  }
-
-  if (draft.type === 'SALARY_ENTITLEMENTS') {
-    if (draft.options?.layout !== 'LONG') {
-      return 'Salary entitlements can currently be validated only in LONG layout.'
-    }
-    if (!hasEmployeeIdentity) return 'Map HRMS ID or Employee code.'
-    if (!columns.componentCode) return 'Map Component code.'
-    if (!columns.amount) return 'Map Amount.'
-    if (!hasEffectiveDate) {
-      return 'Map Effective from or set a default effective date.'
-    }
-    return ''
-  }
-
-  if (!hasEmployeeIdentity) return 'Map HRMS ID or Employee code.'
-  if (!columns.componentCode) return 'Map Component code.'
-  if (!columns.newAmount && !columns.amount) return 'Map New amount or Amount.'
-  if (!hasEffectiveDate) {
-    return 'Map Effective from or set a default effective date.'
+  const operation = operationFor(draft)
+  if (!operation || operation.available === false) return operation?.guidance || 'The selected sheet type is read-only and cannot be validated for import.'
+  const layout = draft.options?.layout || 'LONG'
+  if (operation.layouts.length && !operation.layouts.includes(layout)) return `Unsupported layout for ${operation.label}: ${layout}`
+  const components = draft.components || []
+  if (layout === 'WIDE' && (draft.columns?.componentCode || draft.columns?.amount)) return 'WIDE layout uses component columns; remove LONG componentCode and amount mappings.'
+  if (components.some(c => Boolean(c.code?.trim()) !== Boolean(c.header))) return 'Complete or remove the unfinished component mapping.'
+  if (layout === 'LONG' && components.some(c => c.code?.trim() && c.header)) return 'LONG layout uses componentCode and amount, not wide component columns.'
+  for (const group of activeGroups(draft)) {
+    if (!group.choices.some(choice => choice.every(token => tokenPresent(draft, token)))) return group.message
   }
   return ''
 }
@@ -164,7 +71,7 @@ export function buildMappingPayload(draft) {
     if (header) columnMapping[field] = header
   })
 
-  if (SUPPORTS_WIDE.has(draft.type)) {
+  if (SUPPORTS_WIDE.has(draft.type) && draft.options?.layout === 'WIDE') {
     const components = {}
     ;(draft.components || []).forEach(({ code, header }) => {
       if (code.trim() && header) components[code.trim().toUpperCase()] = header
@@ -172,7 +79,7 @@ export function buildMappingPayload(draft) {
     if (Object.keys(components).length > 0) columnMapping.componentColumns = components
   }
 
-  const options = {}
+  const options = { contractVersion: CONTRACT_VERSION }
   Object.entries(draft.options || {}).forEach(([key, value]) => {
     if (value !== '' && value !== null && value !== undefined) options[key] = value
   })
@@ -274,6 +181,10 @@ export function profileFromDraft(draft) {
 }
 
 export function applyProfile(draft, profile) {
+  if (profile.schemaVersion !== CONTRACT_VERSION || profile.importType !== draft.type || !draft.autoMapResult?.structureSignature || profile.structureSignature !== draft.autoMapResult.structureSignature) {
+    throw new Error('Saved mapping contract or workbook structure changed. Run Auto-map and review a new profile.')
+  }
+
   const mapping = profile?.columnMapping || {}
   const fields = mapping.fields || {}
   const components = Array.isArray(mapping.components) ? mapping.components : []

@@ -195,6 +195,12 @@ public class SalaryStatementService {
             args.add(divisionId);
         }
 
+        if (!hasStatementPermission("statement.view")
+                && !hasStatementPermission("statement.download")) {
+            sql.append(" AND s.employee_id = (SELECT employee_id FROM public.users"
+                    + " WHERE id = app.current_user_id())");
+        }
+
         sql.append(" ORDER BY s.employee_id, s.version DESC");
 
         List<StatementRow> rows = jdbcTemplate.query(
@@ -216,6 +222,7 @@ public class SalaryStatementService {
 
         StatementRow row = requireStatement(statementId);
 
+        requireReadAccess(row, false);
         audit(row.id(), "STATEMENT_VIEW", row.statementNo(), null);
 
         Object payload = jsonMapper.readValue(row.payload(), Object.class);
@@ -229,6 +236,7 @@ public class SalaryStatementService {
 
         StatementRow row = requireStatement(statementId);
 
+        requireReadAccess(row, true);
         audit(row.id(), "STATEMENT_DOWNLOAD", row.statementNo(), null);
 
         Map<?, ?> payload = jsonMapper.readValue(row.payload(), Map.class);
@@ -538,6 +546,29 @@ public class SalaryStatementService {
         return rows.get(0);
     }
 
+    private boolean hasStatementPermission(String permission) {
+        var authentication = org.springframework.security.core.context.SecurityContextHolder
+                .getContext().getAuthentication();
+        return authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> permission.equals(authority.getAuthority())
+                        || "ROLE_SYS_ADMIN".equals(authority.getAuthority()));
+    }
+
+    private void requireReadAccess(StatementRow row, boolean download) {
+        if (hasStatementPermission("statement.download")
+                || (!download && hasStatementPermission("statement.view"))) {
+            return;
+        }
+        Boolean own = jdbcTemplate.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM public.users
+                    WHERE id = app.current_user_id() AND employee_id = ?)
+                """, Boolean.class, row.employeeId());
+        if (!Boolean.TRUE.equals(own)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
+                    "Salary statement not found or not accessible.");
+        }
+    }
+
     private Existing findIssued(long transactionId) {
         List<Existing> rows = jdbcTemplate.query(
                 """
@@ -709,8 +740,9 @@ public class SalaryStatementService {
     private static String statementNo(
             Batch batch, Transaction transaction, int version
     ) {
-        return "STMT-" + batch.periodLabel() + "-"
-                + transaction.hrmsId() + "-v" + version;
+        // One employee can have monthly and supplementary transactions in the same period.
+        return "STMT-" + batch.periodLabel() + "-t"
+                + transaction.id() + "-v" + version;
     }
 
     private static String periodLabel(int year, int month) {

@@ -40,7 +40,7 @@ export default function StatementWorkspace({ user }) {
   const canViewStatements = can('statement.view')
     || can('statement.download')
     || can('payslip.view_self')
-  const canDownload = can('statement.download')
+  const canDownload = can('statement.download') || can('payslip.view_self')
   const canGenerate = can('statement.generate') || can('payroll.finalize')
   const canReissue = can('statement.reissue')
   const canViewPayroll = can('payroll.view') || can('payroll.prepare')

@@ -31,6 +31,11 @@ async function request(url, options = {}) {
   const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData
   const headers = { ...(options.headers || {}) }
 
+  if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes((options.method || 'GET').toUpperCase())) {
+    const csrf = await request('/auth/csrf', { cache: 'no-store' })
+    headers[csrf.headerName] = csrf.token
+  }
+
   if (!isForm && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json'
   }
@@ -90,6 +95,9 @@ function query(params) {
 }
 
 export const authApi = {
+  logout() {
+    return request('/auth/logout', { method: 'POST' })
+  },
   login(username, password) {
     return request('/auth/login', {
       method: 'POST',
@@ -538,12 +546,20 @@ export const importApi = {
     return request(`/import/jobs/${jobId}/progress`)
   },
 
-  autoMap(jobId, sheetIndex) {
-    return request(`/import/jobs/${jobId}/sheets/${sheetIndex}/automap`)
+  workflow(jobId) {
+    return request(`/import/jobs/${jobId}/workflow`)
+  },
+
+  autoMap(jobId, sheetIndex, importType) {
+    return request(`/import/jobs/${jobId}/sheets/${sheetIndex}/automap${query({ importType })}`)
   },
 
   preview(jobId, sheetIndex) {
     return request(`/import/jobs/${jobId}/sheets/${sheetIndex}/preview`)
+  },
+
+  contractTemplate(operation, layout) {
+    return downloadBlob(`/import/contract/template${query({ operation, layout })}`)
   },
 
   downloadIssues(jobId, sheetIndex) {

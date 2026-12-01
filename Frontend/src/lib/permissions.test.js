@@ -41,6 +41,14 @@ test('approving authorities can review payroll without import access', () => {
   assert.ok(!nav.includes('imports'))
 })
 
+test('finance finalizers can reach approved payroll and import queues', () => {
+  const nav = navigationFor([ROLES.PAYROLL_FINALIZER, 'payroll.finalize', 'payroll.view'])
+
+  assert.ok(nav.includes('approvals'))
+  assert.ok(nav.includes('imports'))
+  assert.ok(nav.includes('payroll'))
+})
+
 test('report users receive reporting access without payroll mutation access', () => {
   const nav = navigationFor([ROLES.REPORT_USER, 'report.view', 'payroll.view'])
 

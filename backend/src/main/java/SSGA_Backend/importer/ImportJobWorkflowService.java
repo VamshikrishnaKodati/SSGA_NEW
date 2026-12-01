@@ -161,6 +161,7 @@ public class ImportJobWorkflowService {
         }
 
         long actor = currentUserId();
+        requireApproverRole(actor);
         enforceSeparate(actor, job, "approve");
         if (job.submittedBy() != null && actor == job.submittedBy()) {
             throw conflict("Maker-checker violation: the submitter cannot approve the same job.");
@@ -254,10 +255,14 @@ public class ImportJobWorkflowService {
         }
 
         long actor = currentUserId();
+        requireApproverRole(actor);
         enforceSeparate(actor, job, "reject");
 
         String targetStatus = job.draftImported()
                 ? "DRAFT_IMPORTED" : "VALIDATED";
+
+        // Record inside this transaction before the status removes queue visibility.
+        recordEvent(jobId, null, "REJECT", job.status(), targetStatus, reason);
 
         int updated = jdbcTemplate.update(
                 """
@@ -278,7 +283,6 @@ public class ImportJobWorkflowService {
             throw conflict("The job could not be rejected. Refresh and retry.");
         }
 
-        recordEvent(jobId, null, "REJECT", job.status(), targetStatus, reason);
         audit(jobId, "IMPORT_REJECT", job.status(), targetStatus, reason);
 
         return loadResponse(jobId,
@@ -288,7 +292,7 @@ public class ImportJobWorkflowService {
     @Transactional(transactionManager = "dataSourceTransactionManager")
     public List<ImportJobWorkflowEventResponse> events(long jobId) {
         rlsContext.setCurrentUser();
-        requireJob(jobId);
+        requireReadableJob(jobId);
 
         return jdbcTemplate.query(
                 """
@@ -373,6 +377,11 @@ public class ImportJobWorkflowService {
 
         JobInfo job = requireJob(jobId);
 
+        if ("IMPORTED".equals(job.status())) {
+            requireFinalizerRole(currentUserId());
+            return loadResponse(jobId, "Already imported; retry made no changes.");
+        }
+
         if (!"APPROVED".equals(job.status())) {
             throw conflict(
                     "Only an approved job can be finalized. Current status: "
@@ -381,6 +390,7 @@ public class ImportJobWorkflowService {
         }
 
         long actor = currentUserId();
+        requireFinalizerRole(actor);
         enforceSeparate(actor, job, "finalize");
         if (job.approvedBy() != null && actor == job.approvedBy()) {
             throw conflict("Maker-checker violation: the approver cannot finalize the same job.");
@@ -434,6 +444,7 @@ public class ImportJobWorkflowService {
         );
         progress.publish("INFO", "Import started.");
         ImportResult result = executeImport(job, progress);
+        if (result.errorRows() > 0) throw conflict("Import changed or failed at commit; all employee and salary changes have been rolled back. Reopen and validate before retrying.");
         progress.flush("Import processing completed.");
 
         String newStatus = result.importedRows() == 0
@@ -503,7 +514,11 @@ public class ImportJobWorkflowService {
                 result.amountTotal(),
                 result.earningsTotal(),
                 result.deductionsTotal(),
-                response.message()
+                response.message(),
+                response.uploadedByName(),
+                response.submittedByName(),
+                response.approvedByName(),
+                response.finalizedByName()
         );
     }
 
@@ -524,15 +539,11 @@ public class ImportJobWorkflowService {
                     COUNT(*) FILTER (WHERE confirmed_type = 'SALARY_REVISIONS')
                         AS revision_sheets,
                     COUNT(*) FILTER (
-                        WHERE confirmed_type IN ('SALARY_ENTITLEMENTS',
-                                                 'SALARY_REVISIONS',
-                                                 'PAYROLL_HISTORY')
+                        WHERE confirmed_type NOT IN ('SKIP', 'REFERENCE_ONLY')
                           AND status <> 'VALIDATED'
                     ) AS not_validated,
                     COUNT(*) FILTER (WHERE status = 'HAS_ERRORS') AS has_errors,
-                    COUNT(*) FILTER (
-                        WHERE confirmed_type = 'EMPLOYEE_MASTER'
-                    ) AS unsupported_commit_sheets,
+                    0::bigint AS unsupported_commit_sheets,
                     COUNT(*) FILTER (
                         WHERE confirmed_type = 'PAYROLL_HISTORY'
                     ) AS history_sheets,
@@ -589,8 +600,7 @@ public class ImportJobWorkflowService {
                     + "Re-run validation before finalizing.");
         }
 
-        if ((entitlementSheets > 0 || revisionSheets > 0 || historySheets > 0)
-                && notValidated > 0) {
+        if (notValidated > 0) {
             throw conflict(
                     "Mapped worksheets must be re-validated after any mapping "
                     + "change before finalizing.");
@@ -732,21 +742,7 @@ public class ImportJobWorkflowService {
             headerIndexes.putIfAbsent(headers.get(index), index);
         }
 
-        Map<String, Long> employeesByCode = new HashMap<>();
-        Map<String, Long> employeesByHrms = new HashMap<>();
-
-        for (Map<String, Object> row : jdbcTemplate.queryForList(
-                "SELECT id, employee_code, hrms_id FROM public.employees"
-        )) {
-            employeesByCode.put(
-                    normalize((String) row.get("employee_code")),
-                    ((Number) row.get("id")).longValue()
-            );
-            employeesByHrms.put(
-                    normalize((String) row.get("hrms_id")),
-                    ((Number) row.get("id")).longValue()
-            );
-        }
+        Map<String, Long> employeeIndex = loadEmployeeIndex();
 
         Map<String, Long> componentsByCode = new HashMap<>();
         Map<Long, String> categoryByComponentId = new HashMap<>();
@@ -755,7 +751,7 @@ public class ImportJobWorkflowService {
                 """
                 SELECT id, component_code, category
                 FROM public.salary_components
-                WHERE status = 'ACTIVE'
+                WHERE status = 'ACTIVE' AND calculation_type <> 'SUMMARY'
                 """
         )) {
             long componentId = ((Number) row.get("id")).longValue();
@@ -776,7 +772,7 @@ public class ImportJobWorkflowService {
 
         DataFormatter formatter = new DataFormatter();
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
             var workbookSheet = workbook.getSheetAt(sheet.sheetIndex());
 
             int headerIndex = sheet.headerRowNumber() - 1;
@@ -795,28 +791,14 @@ public class ImportJobWorkflowService {
                 int skippedBefore = skipped;
                 int errorsBefore = errors;
                 try {
-                    Long employeeId = resolveEmployee(
-                            row,
-                            headerIndexes,
-                            formatter,
-                            employeeCodeHeader,
-                            hrmsIdHeader,
-                            employeesByCode,
-                            employeesByHrms
-                    );
+                    Long employeeId = resolveIndexedEmployee(employeeIndex,
+                            readEmployeeValues(row, headerIndexes, columns, formatter));
 
-                    String componentCode = readText(
-                            row, headerIndexes, formatter,
-                            columns.get("componentCode")
-                    );
-
-                    Long componentId = componentCode == null
-                            ? null
-                            : componentsByCode.get(normalize(componentCode));
-
-                    BigDecimal amount = readAmount(
-                            row, headerIndexes, columns.get("amount")
-                    );
+                    Map<String, BigDecimal> amounts = readComponentAmounts(row, headerIndexes, columns, mapping, formatter);
+                    if (amounts.isEmpty()) throw conflict("A validated salary row has no component amounts.");
+                    for (var componentAmount : amounts.entrySet()) {
+                    Long componentId = componentsByCode.get(normalize(componentAmount.getKey()));
+                    BigDecimal amount = componentAmount.getValue();
 
                     LocalDate effectiveFrom = readDate(
                             row, headerIndexes, columns.get("effectiveFrom"),
@@ -838,6 +820,7 @@ public class ImportJobWorkflowService {
                         continue;
                     }
 
+                    requireNoEntitlementConflict(employeeId, componentId, effectiveFrom, effectiveTo);
                     int inserted = jdbcTemplate.update(
                             """
                             INSERT INTO public.employee_salary_values (
@@ -884,6 +867,7 @@ public class ImportJobWorkflowService {
                         deductionsTotal = deductionsTotal.add(amount);
                     }
 
+                    }
                 } catch (DataIntegrityViolationException ex) {
                     errors++;
                 } catch (RuntimeException ex) {
@@ -969,7 +953,7 @@ public class ImportJobWorkflowService {
 
         DataFormatter formatter = new DataFormatter();
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
 
             var workbookSheet = workbook.getSheetAt(sheet.sheetIndex());
             int headerIndex = sheet.headerRowNumber() - 1;
@@ -1008,7 +992,7 @@ public class ImportJobWorkflowService {
                                         divisions,
                                         firstNotBlank(
                                                 values.divisionName(),
-                                                values.divisionCode()));
+                                                firstNotBlank(values.divisionCode(), mapping.option("divisionDefault"))));
 
                         if (!resolution.matched()) {
                             throw new IllegalArgumentException(
@@ -1025,11 +1009,9 @@ public class ImportJobWorkflowService {
                         String employeeCode = firstNotBlank(
                                 values.employeeCode(), values.hrmsId());
 
-                        boolean temporary = employeeCode == null;
-
-                        if (temporary) {
-                            employeeCode = nextTemporaryId(employeeIndex);
-                        }
+                        boolean temporary = !notBlank(values.hrmsId());
+                        String hrmsId = temporary ? nextTemporaryId() : values.hrmsId();
+                        if (employeeCode == null) employeeCode = hrmsId;
 
                         Long designationId = designations.get(
                                 normalize(values.designation()));
@@ -1039,11 +1021,13 @@ public class ImportJobWorkflowService {
                                 division,
                                 designationId,
                                 employeeCode,
-                                values.hrmsId(),
+                                hrmsId,
                                 temporary
                         );
 
                         indexEmployee(employeeIndex, employeeId, values);
+                        employeeIndex.put("HRMS:" + normalize(hrmsId), employeeId);
+                        employeeIndex.put("CODE:" + normalize(employeeCode), employeeId);
                         created = true;
                     }
 
@@ -1252,20 +1236,22 @@ public class ImportJobWorkflowService {
         LocalDate dateOfBirth = parseOptionalDate(values.dateOfBirth());
         LocalDate dateOfJoining = parseOptionalDate(values.dateOfJoining());
 
-        return jdbcTemplate.queryForObject(
+        // RLS lookups cannot see the new employee in the same RETURNING statement.
+        long employeeId = jdbcTemplate.queryForObject(
+                "SELECT nextval(pg_get_serial_sequence('public.employees', 'id'))", Long.class);
+        jdbcTemplate.update(
                 """
                 INSERT INTO public.employees (
-                    employee_code, hrms_id, division_id, hmwssb_division_id,
+                    id, employee_code, hrms_id, division_id, hmwssb_division_id,
                     name, designation_id, contact_no, date_of_birth,
                     date_of_joining, employment_type, pay_scale, basic_pay,
                     aadhaar_no, pan_no, email, pf_account_no, nps_id,
                     gpf_account_no, bank_account_no, ifsc_code, bank_name,
                     branch_name, is_temporary_id
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                          ?, ?, ?, ?, ?, ?)
-                RETURNING id
+                          ?, ?, ?, ?, ?, ?, ?)
                 """,
-                Long.class,
+                employeeId,
                 employeeCode,
                 trimmed(hrmsId),
                 division.id(),
@@ -1291,6 +1277,7 @@ public class ImportJobWorkflowService {
                 trimmed(values.branch()),
                 temporary
         );
+        return employeeId;
     }
 
     private ComponentWrite writeComponent(
@@ -1319,6 +1306,7 @@ public class ImportJobWorkflowService {
         String source = "IMPORT_JOB:" + job.id();
 
         if (existing.isEmpty()) {
+            requireNoEntitlementConflict(employeeId, componentId, effectiveFrom, effectiveTo);
             int inserted = jdbcTemplate.update(
                     """
                     INSERT INTO public.employee_salary_values (
@@ -1342,8 +1330,8 @@ public class ImportJobWorkflowService {
                     sourceRowNumber
             );
 
-            return inserted == 1
-                    ? ComponentWrite.INSERTED : ComponentWrite.SKIPPED;
+            if (inserted != 1) throw conflict("Concurrent salary setup conflict; all registration changes will roll back.");
+            return ComponentWrite.INSERTED;
         }
 
         Object current = existing.get(0).get("amount");
@@ -1353,42 +1341,13 @@ public class ImportJobWorkflowService {
             return ComponentWrite.SKIPPED;
         }
 
-        if (effectiveTo == null) {
-            jdbcTemplate.update(
-                    """
-                    UPDATE public.employee_salary_values
-                    SET amount = ?, source = ?, import_job_id = ?,
-                        import_job_sheet_id = ?, import_row_number = ?,
-                        updated_at = now()
-                    WHERE id = ?
-                    """,
-                    amount,
-                    source,
-                    job.id(),
-                    sheet.id(),
-                    sourceRowNumber,
-                    ((Number) existing.get(0).get("id")).longValue()
-            );
-        } else {
-            jdbcTemplate.update(
-                    """
-                    UPDATE public.employee_salary_values
-                    SET amount = ?, effective_to = ?, source = ?,
-                        import_job_id = ?, import_job_sheet_id = ?,
-                        import_row_number = ?, updated_at = now()
-                    WHERE id = ?
-                    """,
-                    amount,
-                    effectiveTo,
-                    source,
-                    job.id(),
-                    sheet.id(),
-                    sourceRowNumber,
-                    ((Number) existing.get(0).get("id")).longValue()
-            );
-        }
+        throw conflict("Existing salary setup differs from the reviewed registration. Use a separate salary update/revision job.");
+    }
 
-        return ComponentWrite.UPDATED;
+    private void requireNoEntitlementConflict(long employee, long component, LocalDate from, LocalDate to) {
+        jdbcTemplate.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?::text, 56))", employee + ":" + component);
+        Boolean conflict = jdbcTemplate.queryForObject("SELECT EXISTS (SELECT 1 FROM public.employee_salary_values WHERE employee_id=? AND salary_component_id=? AND effective_from <= COALESCE(?::date, 'infinity'::date) AND (effective_to IS NULL OR effective_to >= ?::date))", Boolean.class, employee, component, to, from);
+        if (Boolean.TRUE.equals(conflict)) throw conflict("Salary setup changed or overlaps an existing value; reopen and validate again.");
     }
 
     private Map<String, Long> loadEmployeeIndex() {
@@ -1488,7 +1447,7 @@ public class ImportJobWorkflowService {
             long employeeId
     ) {
         if (key != null && !key.endsWith(":") && !key.endsWith(":null")) {
-            index.putIfAbsent(key, employeeId);
+            index.merge(key, employeeId, (first, next) -> first.equals(next) ? first : 0L);
         }
     }
 
@@ -1517,6 +1476,9 @@ public class ImportJobWorkflowService {
     }
 
     private static void addFound(Set<Long> found, Long employeeId) {
+        if (Long.valueOf(0).equals(employeeId)) {
+            throw conflict("An employee identifier matches multiple employees; no rows were imported.");
+        }
         if (employeeId != null) {
             found.add(employeeId);
         }
@@ -1533,12 +1495,12 @@ public class ImportJobWorkflowService {
             default -> upperTrim(value);
         };
 
-        return "MAP:" + type + ":" + normalized;
+        return ("PHONE".equals(type) ? "CONTACT" : type) + ":" + normalized;
     }
 
     private List<DivisionMatcher.Candidate> loadDivisionCandidates() {
         return jdbcTemplate.query(
-                "SELECT id, name, code FROM public.divisions",
+                "SELECT id, name, code FROM public.divisions WHERE app.can_access_division(id)",
                 (rs, rowNum) -> new DivisionMatcher.Candidate(
                         rs.getLong("id"),
                         rs.getString("name"),
@@ -1588,7 +1550,7 @@ public class ImportJobWorkflowService {
                 """
                 SELECT id, component_code, category
                 FROM public.salary_components
-                WHERE status = 'ACTIVE'
+                WHERE status = 'ACTIVE' AND calculation_type <> 'SUMMARY'
                 """
         )) {
             long id = ((Number) row.get("id")).longValue();
@@ -1601,32 +1563,10 @@ public class ImportJobWorkflowService {
         }
     }
 
-    private static String nextTemporaryId(Map<String, Long> index) {
-        int next = 1;
-
-        for (String key : index.keySet()) {
-            if (!key.startsWith("HRMS:T-") && !key.startsWith("CODE:T-")) {
-                continue;
-            }
-
-            String suffix = key.substring(key.lastIndexOf('-') + 1);
-
-            try {
-                next = Math.max(next, Integer.parseInt(suffix) + 1);
-            } catch (NumberFormatException ignored) {
-                // Non-numeric temporary codes do not participate in numbering.
-            }
-        }
-
-        String candidate = "T-" + String.format(Locale.ROOT, "%04d", next);
-
-        while (index.containsKey("HRMS:" + candidate)
-                || index.containsKey("CODE:" + candidate)) {
-            next++;
-            candidate = "T-" + String.format(Locale.ROOT, "%04d", next);
-        }
-
-        return candidate;
+    private String nextTemporaryId() {
+        String id = jdbcTemplate.queryForObject("SELECT app.allocate_import_temp_hrms()", String.class);
+        if (id == null || !id.matches("T-[0-9]{4}") || "T-0000".equals(id)) throw conflict("Temporary HRMS ID allocation failed; an administrator must resolve identities before registration.");
+        return id;
     }
 
     private static LocalDate parseOptionalDate(String value) {
@@ -1836,7 +1776,7 @@ public class ImportJobWorkflowService {
         List<DivisionMatcher.Candidate> authorizedDivisionCandidates =
                 new ArrayList<>();
         for (Map<String, Object> division : jdbcTemplate.queryForList(
-                "SELECT id, name, code FROM public.divisions")) {
+                "SELECT id, name, code FROM public.divisions WHERE app.can_access_division(id)")) {
             long id = ((Number) division.get("id")).longValue();
             String name = (String) division.get("name");
             authorizedDivisions.put(id, name);
@@ -1856,7 +1796,7 @@ public class ImportJobWorkflowService {
         Map<String, HistoryTotals> totalsByPeriod = new HashMap<>();
         DataFormatter formatter = new DataFormatter();
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
             if (sheet.sheetIndex() >= workbook.getNumberOfSheets()) {
                 throw conflict("The payroll history worksheet no longer exists.");
             }
@@ -2159,7 +2099,7 @@ public class ImportJobWorkflowService {
                 """
                 SELECT id, component_code, category
                 FROM public.salary_components
-                WHERE status = 'ACTIVE'
+                WHERE status = 'ACTIVE' AND calculation_type <> 'SUMMARY'
                 """
         )) {
             long componentId = ((Number) row.get("id")).longValue();
@@ -2215,7 +2155,7 @@ public class ImportJobWorkflowService {
 
         DataFormatter formatter = new DataFormatter();
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
             var workbookSheet = workbook.getSheetAt(sheet.sheetIndex());
 
             int headerIndex = sheet.headerRowNumber() - 1;
@@ -2350,7 +2290,7 @@ public class ImportJobWorkflowService {
 
         String header = columns.get("effectiveFrom");
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
             var workbookSheet = workbook.getSheetAt(sheet.sheetIndex());
             int headerIndex = sheet.headerRowNumber() - 1;
 
@@ -2689,6 +2629,7 @@ public class ImportJobWorkflowService {
                        draft_imported_at IS NOT NULL AS draft_imported
                 FROM public.import_jobs
                 WHERE id = ?
+                FOR UPDATE
                 """,
                 (rs, rowNum) -> new JobInfo(
                         rs.getLong("id"),
@@ -2783,11 +2724,34 @@ public class ImportJobWorkflowService {
             String newStatus,
             String reason
     ) {
+        long actor = currentUserId();
+        audit(jobId, action, previousStatus, newStatus, reason, actor);
+    }
+
+    private void audit(
+            long jobId,
+            String action,
+            String previousStatus,
+            String newStatus,
+            String reason,
+            long actor
+    ) {
         jdbcTemplate.queryForObject(
                 """
                 SELECT app.write_audit_log(
                     ?, 'IMPORT_JOB', ?::varchar, NULL::bigint, NULL::bigint,
-                    jsonb_build_object('status', ?::text),
+                    jsonb_build_object(
+                        'status', ?::text,
+                        'actor_user_id', ?,
+                        'actor_role', (
+                            SELECT r.code FROM public.user_role_scopes s
+                            JOIN public.roles r ON r.id = s.role_id
+                            WHERE s.id = app.current_role_scope_id()
+                              AND s.user_id = app.current_user_id()
+                              AND s.is_active AND r.is_active
+                        ),
+                        'reason', ?::text
+                    ),
                     jsonb_build_object('status', ?::text),
                     ?, NULL::uuid
                 )
@@ -2796,6 +2760,8 @@ public class ImportJobWorkflowService {
                 action,
                 String.valueOf(jobId),
                 previousStatus,
+                actor,
+                reason,
                 newStatus,
                 reason
         );
@@ -2815,14 +2781,86 @@ public class ImportJobWorkflowService {
         return actor;
     }
 
+    /**
+     * True when the caller currently holds the given role through an active
+     * role scope. Used for the responsibility gates that a permission flag
+     * cannot express: only an Approving Authority may approve, only a Finance
+     * Finalizer may finalize. A role check survives even when the caller also
+     * holds an admin permission, which is what keeps SYS_ADMIN from being a
+     * silent fallback for either step.
+     */
+    private boolean hasRole(long userId, String roleCode) {
+        Boolean match = jdbcTemplate.queryForObject(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM public.user_role_scopes s
+                    JOIN public.roles r ON r.id = s.role_id
+                    WHERE s.user_id = ?
+                      AND s.id = app.current_role_scope_id()
+                      AND CURRENT_DATE >= s.valid_from
+                      AND (s.valid_to IS NULL OR CURRENT_DATE <= s.valid_to)
+                      AND s.is_active
+                      AND r.is_active
+                      AND r.code = ?
+                )
+                """,
+                Boolean.class,
+                userId,
+                roleCode
+        );
+        return Boolean.TRUE.equals(match);
+    }
+
+    private void requireApproverRole(long actor) {
+        if (!hasRole(actor, "APPROVING_AUTH")) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Only an Approving Authority (GM) can approve an import job."
+            );
+        }
+    }
+
+    private void requireFinalizerRole(long actor) {
+        if (!hasRole(actor, "FINANCE_FINALIZER")) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Only a Finance Finalizer (MD) can finalize an import job."
+            );
+        }
+    }
+
+    @Transactional(transactionManager = "dataSourceTransactionManager", readOnly = true)
+    public ImportJobWorkflowResponse workflow(long jobId) {
+        rlsContext.setCurrentUser();
+        requireReadableJob(jobId);
+        return loadResponse(jobId, "Stored import workflow.");
+    }
+
+    private void requireReadableJob(long jobId) {
+        if (!Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM public.import_jobs WHERE id = ?)", Boolean.class, jobId))) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Import job not found or not accessible.");
+        }
+    }
+
     private ImportJobWorkflowResponse loadResponse(long jobId, String message) {
         return jdbcTemplate.queryForObject(
                 """
-                SELECT id, status, uploaded_by, submitted_by, approved_by,
-                       finalized_by, rejection_reason, imported_amount_total,
-                       imported_earnings_total, imported_deductions_total
-                FROM public.import_jobs
-                WHERE id = ?
+                SELECT j.id, j.status, j.uploaded_by, j.submitted_by,
+                       j.approved_by, j.finalized_by, j.rejection_reason,
+                       j.imported_amount_total, j.imported_earnings_total,
+                       j.imported_deductions_total,
+                       u.display_name AS uploaded_by_name,
+                       s.display_name AS submitted_by_name,
+                       a.display_name AS approved_by_name,
+                       f.display_name AS finalized_by_name
+                FROM public.import_jobs j
+                LEFT JOIN app.find_assignable_users() u ON u.user_id = j.uploaded_by
+                LEFT JOIN app.find_assignable_users() s ON s.user_id = j.submitted_by
+                LEFT JOIN app.find_assignable_users() a ON a.user_id = j.approved_by
+                LEFT JOIN app.find_assignable_users() f ON f.user_id = j.finalized_by
+                WHERE j.id = ?
                 """,
                 (rs, rowNum) -> new ImportJobWorkflowResponse(
                         rs.getLong("id"),
@@ -2838,7 +2876,11 @@ public class ImportJobWorkflowService {
                         rs.getBigDecimal("imported_amount_total"),
                         rs.getBigDecimal("imported_earnings_total"),
                         rs.getBigDecimal("imported_deductions_total"),
-                        message
+                        message,
+                        rs.getString("uploaded_by_name"),
+                        rs.getString("submitted_by_name"),
+                        rs.getString("approved_by_name"),
+                        rs.getString("finalized_by_name")
                 ),
                 jobId
         );

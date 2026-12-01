@@ -44,7 +44,7 @@ public class ImportJobSheetPreviewService {
 
     private static final int PREVIEW_ROWS = 20;
     private static final Set<String> MASKED_FIELDS =
-            Set.of("pan", "aadhaar", "bankAccount");
+            Set.of("pan", "aadhaar", "bankAccount", "employeeCode", "hrmsId", "contact", "email", "pf", "nps", "gpf");
 
     private final JdbcTemplate jdbcTemplate;
     private final RlsContext rlsContext;
@@ -341,7 +341,7 @@ public class ImportJobSheetPreviewService {
 
         DataFormatter formatter = new DataFormatter();
 
-        try (Workbook workbook = WorkbookFactory.create(filePath.toFile())) {
+        try (var input = Files.newInputStream(filePath); Workbook workbook = WorkbookFactory.create(input)) {
 
             if (sheetIndex >= workbook.getNumberOfSheets()) {
                 throw new ResponseStatusException(

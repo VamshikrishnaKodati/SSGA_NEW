@@ -10,7 +10,7 @@ export default defineConfig({
 
     proxy: {
       '/api': {
-        target: 'http://localhost:8081',
+        target: process.env.SSGA_API_TARGET || 'http://localhost:8081',
         changeOrigin: true,
         secure: false,
       },

@@ -45,9 +45,8 @@ class DivisionMatcherTest {
     }
 
     @Test
-    void toleratesSmallSpellingMistakes() {
-        assertEquals(62, DivisionMatcher.resolve(
-                DIVISIONS, "Central Stores Divison").id());
+    void rejectsFuzzyGuessesAndAcceptsExactNames() {
+        assertFalse(DivisionMatcher.resolve(DIVISIONS, "Central Stores Divison").matched());
         assertEquals(63, DivisionMatcher.resolve(
                 DIVISIONS, "Board Office").id());
     }
