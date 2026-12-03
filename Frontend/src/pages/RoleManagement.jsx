@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import { adminRoleApi } from '../services/api.js'
+import { canonicalRole, ROLE_LABELS, SRS_ROLE_CODES } from '../lib/permissions.js'
 import { useLoader } from '../lib/useLoader.js'
 import { friendlyError } from '../lib/format.js'
 import {
@@ -33,7 +34,12 @@ export default function RoleManagement({ ability }) {
     catalogue.reload()
   }, [roles, catalogue])
 
-  const roleRows = useMemo(() => roles.data || [], [roles.data])
+  const allRoles = useMemo(() => (roles.data || []).map(role => ({ ...role,
+    name: SRS_ROLE_CODES.includes(canonicalRole(role.code)) ? ROLE_LABELS[canonicalRole(role.code)] : role.name,
+  })), [roles.data])
+  const roleRows = useMemo(() => allRoles.filter(role => SRS_ROLE_CODES.includes(canonicalRole(role.code))), [allRoles])
+  const compatibilityRows = allRoles.filter(role => !SRS_ROLE_CODES.includes(canonicalRole(role.code))
+    && `${role.name} ${role.code}`.toLowerCase().includes(query.trim().toLowerCase()))
   const modules = useMemo(() => catalogue.data || [], [catalogue.data])
 
   const rows = useMemo(() => {
@@ -141,7 +147,7 @@ export default function RoleManagement({ ability }) {
         title="Role management"
         subtitle="The role register and the permission set each role carries"
         breadcrumbs={['Administration', 'Role management']}
-        actions={<Chip tone="info">{roleRows.length} roles</Chip>}
+        actions={<Chip tone="info">{roleRows.length} of 9 SRS roles configured</Chip>}
       />
 
       {error && <Alert kind="error" title="Action failed" onDismiss={() => setError('')}>{error}</Alert>}
@@ -162,6 +168,12 @@ export default function RoleManagement({ ability }) {
         </div>
       </section>
 
+      {compatibilityRows.length > 0 && <details className="panel section-gap">
+        <summary>Legacy workflow profiles ({compatibilityRows.length})</summary>
+        <div className="panel-body"><p>Existing compatibility role records are retained for current assignments. Finalization follows their active permissions; these records do not add roles to the nine-role SRS catalogue.</p>
+          <DataTable columns={columns} rows={compatibilityRows} rowKey={row => row.id} />
+        </div>
+      </details>}
       <Drawer
         open={Boolean(editTarget)}
         title={`Permissions · ${editTarget?.name || ''}`}

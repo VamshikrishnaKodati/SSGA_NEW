@@ -113,6 +113,7 @@ export default function UserManagement({ user, ability }) {
 
   function defaultScopeKind(role) {
     if (!role) return 'ORG'
+    if (role.maxScope === 'SELF') return 'SELF'
     if (role.maxScope === 'WING') return 'WING'
     if (role.maxScope === 'DIVISION') return 'DIVISION'
     return 'ORG'
@@ -133,7 +134,12 @@ export default function UserManagement({ user, ability }) {
       return
     }
 
-    const needsScope = role.maxScope !== 'ORG'
+    if (role.maxScope === 'SELF' && !createForm.employeeCode.trim()) {
+      setCreateError('Enter the employee code for this self-service account')
+      return
+    }
+
+    const needsScope = ['WING', 'DIVISION'].includes(role.maxScope)
     if (needsScope && !createForm.scopeId) {
       setCreateError(`Select a ${createForm.scopeKind.toLowerCase()}`)
       return
@@ -146,7 +152,7 @@ export default function UserManagement({ user, ability }) {
         username: createForm.username,
         displayName: createForm.displayName,
         email: createForm.email,
-        employeeCode: createForm.employeeCode,
+        employeeCode: createForm.employeeCode.trim(),
         password: createForm.password,
         scopes: [
           {
@@ -521,6 +527,7 @@ export default function UserManagement({ user, ability }) {
           <label>
             Employee code
             <input
+              required={selectedRole()?.maxScope === 'SELF'}
               value={createForm.employeeCode}
               onChange={(event) => setCreateForm({ ...createForm, employeeCode: event.target.value })}
             />
@@ -546,7 +553,10 @@ export default function UserManagement({ user, ability }) {
               ))}
             </select>
           </label>
-          {selectedRole() && selectedRole().maxScope !== 'ORG' && (
+          {selectedRole()?.maxScope === 'SELF' && (
+            <p>Self-service access follows the linked employee record.</p>
+          )}
+          {['WING', 'DIVISION'].includes(createForm.scopeKind) && (
             <label>
               {createForm.scopeKind === 'WING' ? 'Wing' : 'Division'}
               <select

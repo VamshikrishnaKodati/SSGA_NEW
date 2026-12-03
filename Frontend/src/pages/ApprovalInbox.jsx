@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { payrollApi, periodApi, importApi } from '../services/api.js'
 import { useLoader } from '../lib/useLoader.js'
 import { formatAmount, formatDateTime, friendlyError, humanizeStatus } from '../lib/format.js'
@@ -30,7 +30,7 @@ const TABS = [
   { id: 'all', label: 'All open batches' },
 ]
 
-export default function ApprovalInbox({ user, ability, onSessionExpired, onNavigate }) {
+export default function ApprovalInbox({ user, ability, onSessionExpired, onNavigate, initialBatchId }) {
   const canList = canListApprovalBatches(ability)
   const [tab, setTab] = useState('pending')
   const [periodFilter, setPeriodFilter] = useState('')
@@ -96,6 +96,20 @@ export default function ApprovalInbox({ user, ability, onSessionExpired, onNavig
     setDetailLoading(false)
     setReadinessLoading(false)
   }, [onSessionExpired])
+
+  const openRequestedBatch = useEffectEvent(id => {
+    if (!canList || !(batches.data || []).some(batch => String(batch.batchId) === id)) {
+      setError('The requested approval batch is unavailable in this scope.')
+      return
+    }
+    void loadDetail(Number(id))
+  })
+  useEffect(() => {
+    if (!batches.loading && !batches.error && /^[1-9]\d*$/.test(initialBatchId || '')) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      openRequestedBatch(initialBatchId)
+    }
+  }, [initialBatchId, batches.loading, batches.error])
 
   const runAction = useCallback(async (fn, batchId, success) => {
     setBusy(true)

@@ -215,3 +215,24 @@ test('preparation describes workbook content and respects the chosen layout', ()
   assert.ok(long.every(text => !text.includes('component column')))
   assert.ok(preparationChecklist('EMPLOYEE_MASTER').every(text => !text.includes('component')))
 })
+
+test('context defaults respect supported options and WIDE hides LONG fields', async () => {
+  const { contextualMappingDefaults, visibleMappingFields } = await import('./importMapping.js')
+  const context = { period: { id: 9, startDate: '2026-12-01' }, division: { code: 'D-01', name: 'Division 1' } }
+  assert.deepEqual(contextualMappingDefaults('SALARY_ENTITLEMENTS', context), { effectiveFromDefault: '2026-12-01' })
+  assert.deepEqual(contextualMappingDefaults('EMPLOYEES_AND_MONTHLY_PAYROLL', context), { payrollPeriodId: '9', divisionDefault: 'D-01' })
+  assert.deepEqual(contextualMappingDefaults('EMPLOYEE_MASTER', context), { divisionDefault: 'D-01' })
+  assert.ok(!visibleMappingFields({ type: 'SALARY_ENTITLEMENTS', options: { layout: 'WIDE' } }).some(([key]) => ['componentCode', 'amount'].includes(key)))
+  assert.ok(visibleMappingFields({ type: 'SALARY_ENTITLEMENTS', options: { layout: 'LONG' } }).some(([key]) => key === 'amount'))
+})
+
+test('switching layouts clears incompatible hidden mappings without losing identity or defaults', async () => {
+  const { changeMappingLayout } = await import('./importMapping.js')
+  const draft = { columns: { hrmsId: 'ID', amount: 'Amount', componentCode: 'Code' }, options: { effectiveFromDefault: '2026-12-01' }, components: [{ code: 'BASIC', header: 'Basic' }], mappingResult: {}, validation: {} }
+  const wide = changeMappingLayout(draft, 'WIDE')
+  assert.deepEqual(wide.columns, { hrmsId: 'ID' })
+  assert.equal(wide.options.effectiveFromDefault, '2026-12-01')
+  assert.deepEqual(changeMappingLayout(wide, 'LONG').components, [{ code: '', header: '' }])
+  assert.equal(wide.validation, null)
+  assert.equal(draft.columns.amount, 'Amount')
+})

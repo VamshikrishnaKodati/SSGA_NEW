@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { MAX_UPLOAD_BYTES, uploadRejection, approveBlocked, finalizeBlocked } from './importGuards.js'
+import { MAX_UPLOAD_BYTES, uploadRejection, approveBlocked, finalizeBlocked, loginDestination } from './importGuards.js'
+
+test('login preserves only existing import or payroll record routes', () => {
+  for (const hash of ['#/imports?jobId=37', '#/payroll?batchId=12&periodId=1&divisionId=3']) assert.equal(loginDestination(hash), hash)
+  for (const hash of ['', '#/imports', '#/imports?jobId=0', '#/imports?jobId=x', '#/admin?jobId=1', 'https://other.test?jobId=1']) assert.equal(loginDestination(hash), '#/dashboard')
+})
 
 test('rejects unsupported extensions and oversize files', () => {
   assert.match(uploadRejection({ name: 'data.pdf', size: 10 }), /Only/)

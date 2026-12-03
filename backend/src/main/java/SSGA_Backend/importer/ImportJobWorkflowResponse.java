@@ -1,6 +1,7 @@
 package SSGA_Backend.importer;
 
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
 
 public record ImportJobWorkflowResponse(
         long jobId,
@@ -20,6 +21,10 @@ public record ImportJobWorkflowResponse(
         String uploadedByName,
         String submittedByName,
         String approvedByName,
-        String finalizedByName
+        String finalizedByName,
+        OffsetDateTime submittedAt,
+        OffsetDateTime approvedAt,
+        OffsetDateTime finalizedAt,
+        String assignedApprovers
 ) {
 }

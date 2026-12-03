@@ -20,3 +20,16 @@ test('returned work belongs to its maker and published statements do not inflate
   assert.equal(statements[0].route, 'statements')
   assert.equal(statements[0].actionable, undefined)
 })
+
+test('payroll maker never receives own approval; a rejected import belongs to its maker', () => {
+  assert.deepEqual(workflowNotifications('payroll', [{ batchId: 8, status: 'SUBMITTED', makerId: '1' }], { id: 1, canApprove: true }), [])
+  assert.equal(workflowNotifications('import', [{ jobId: 9, status: 'REJECTED', uploadedBy: 1 }], { id: 1 })[0].route, 'imports?jobId=9')
+})
+
+test('finalization notifications require permission and an independent actor', () => {
+  const batch = { batchId: 8, periodId: 2, divisionId: 3, status: 'APPROVED', makerId: 1, checkerId: '2' }
+  for (const id of [1, 2]) assert.equal(workflowNotifications('payroll', [batch], { id, canFinalize: true }).some(row => row.actionable), false)
+  assert.deepEqual(workflowNotifications('payroll', [batch], { id: 3, canFinalize: false }), [])
+  assert.equal(workflowNotifications('payroll', [batch], { id: 3, canFinalize: true })[0].route, 'payroll?batchId=8&periodId=2&divisionId=3')
+  assert.equal(workflowNotifications('statement', [{ id: 1, status: 'ISSUED', generatedAt: '2026-12-03' }], { id: 1 })[0].date, '2026-12-03')
+})

@@ -45,3 +45,12 @@ test('waiting time distinguishes missing dates and clamps future timestamps', ()
   assert.equal(timeWaiting('2026-11-01', Date.parse('2026-11-03')), '2 days')
   assert.equal(timeWaiting('2026-11-03', Date.parse('2026-11-01')), '0 min')
 })
+
+
+test('operator actionable work leaves on submission and stays absent after approval and finalization', () => {
+  const statuses = ['DRAFT','REJECTED','REOPENED','SUBMITTED','UNDER_REVIEW','APPROVED','FINALIZED']
+  const rows = statuses.map((status, batchId) => ({ batchId, status, makerId: 1 }))
+  assert.deepEqual(payrollQueue(rows, 'work', 1, ability('payroll.prepare')).map(row => row.status), ['DRAFT','REJECTED','REOPENED'])
+  const jobs = ['VALIDATED','REJECTED','AWAITING_APPROVAL','APPROVED','IMPORTING','IMPORTED'].map((status, jobId) => ({ jobId, status, uploadedBy: 1 }))
+  assert.deepEqual(importQueue(jobs, 'work', 1, ability('payroll.prepare')).map(row => row.status), ['VALIDATED','REJECTED'])
+})

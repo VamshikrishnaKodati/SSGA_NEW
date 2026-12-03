@@ -136,7 +136,7 @@ public class PayrollBatchService {
             );
         }
 
-        Map<Long, Map<Long, BigDecimal>> values = loadEffectiveValues(
+        Map<Long, Map<Long, SourceValue>> values = loadEffectiveValues(
                 employees, period.startDate()
         );
 
@@ -146,6 +146,45 @@ public class PayrollBatchService {
                 periodId, division, runType, runNo, actorId
         );
 
+        Calculation result = calculateBatch(batchId, period, employees, components, values);
+        BigDecimal grossTotal = result.gross();
+        BigDecimal deductionTotal = result.deductions();
+        BigDecimal netTotal = grossTotal.subtract(deductionTotal);
+        int employeeCount = employees.size();
+        List<PayrollBatchResponse.EmployeeTotals> totals = result.totals();
+
+        audit(batchId, division.wingId(), divisionId, grossTotal,
+                deductionTotal, netTotal, employeeCount);
+
+        return new PayrollBatchResponse(
+                batchId,
+                periodId,
+                period.label(),
+                divisionId,
+                division.name(),
+                "",
+                runType,
+                1,
+                "DRAFT",
+                actorId,
+                null,
+                employeeCount,
+                grossTotal,
+                deductionTotal,
+                netTotal,
+                null,
+                null,
+                totals,
+                "DRAFT batch generated with " + employeeCount + " employees.",
+                1L
+        );
+    }
+
+    private record Calculation(BigDecimal gross, BigDecimal deductions,
+            List<PayrollBatchResponse.EmployeeTotals> totals) {}
+
+    private Calculation calculateBatch(long batchId, Period period, List<EmployeeRef> employees,
+            List<Component> components, Map<Long, Map<Long, SourceValue>> values) {
         BigDecimal grossTotal = BigDecimal.ZERO;
         BigDecimal deductionTotal = BigDecimal.ZERO;
         int employeeCount = 0;
@@ -155,7 +194,8 @@ public class PayrollBatchService {
             Map<Long, BigDecimal> amounts = resolveAmounts(
                     components,
                     employee.basicPay(),
-                    values.getOrDefault(employee.id(), Map.of()),
+                    values.getOrDefault(employee.id(), Map.of()).entrySet().stream()
+                            .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().amount())),
                     employee.hrmsId() + " (" + employee.name() + ")"
             );
 
@@ -181,8 +221,12 @@ public class PayrollBatchService {
                         component.id(),
                         component.code(),
                         component.name(),
-                        component.category(),
-                        amount
+                        component.category(), amount,
+                        values.getOrDefault(employee.id(), Map.of()).containsKey(component.id())
+                                ? values.get(employee.id()).get(component.id()).sourceDetails() : null,
+                        component.calculationType(), component.rate(), component.baseCode(), employee.basicPay(),
+                        "PERCENTAGE".equals(component.calculationType()) ? "HALF_UP whole rupees" : "Not applicable",
+                        java.sql.Date.valueOf(period.startDate())
                 });
             }
 
@@ -212,9 +256,11 @@ public class PayrollBatchService {
                     INSERT INTO public.salary_transaction_lines (
                         salary_transaction_id, salary_component_id,
                         component_code_snapshot, component_name_snapshot,
-                        category_snapshot, amount
+                        category_snapshot, amount, source_details
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, COALESCE(?::jsonb,
+                        jsonb_build_object('kind','CALCULATED','calculationType',?::text,'rate',?::numeric,
+                            'base',?::text,'basicPay',?::numeric,'rounding',?::text,'effectiveOn',?::date)))
                     """,
                     lineRows
             );
@@ -245,31 +291,64 @@ public class PayrollBatchService {
                 employeeCount, grossTotal, deductionTotal, netTotal, batchId
         );
 
-        audit(batchId, division.wingId(), divisionId, grossTotal,
-                deductionTotal, netTotal, employeeCount);
+        return new Calculation(grossTotal, deductionTotal, totals);
+    }
 
-        return new PayrollBatchResponse(
-                batchId,
-                periodId,
-                period.label(),
-                divisionId,
-                division.name(),
-                "",
-                runType,
-                1,
-                "DRAFT",
-                actorId,
-                null,
-                employeeCount,
-                grossTotal,
-                deductionTotal,
-                netTotal,
-                null,
-                null,
-                totals,
-                "DRAFT batch generated with " + employeeCount + " employees.",
-                1L
-        );
+    @Transactional(transactionManager = "dataSourceTransactionManager", rollbackFor = Exception.class)
+    public PayrollBatchDetailResponse recalculate(long batchId, PayrollRecalculateRequest request) {
+        rlsContext.setCurrentUser();
+        if (request == null || !Boolean.TRUE.equals(request.confirmed()) || request.version() == null
+                || request.reason() == null || request.reason().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Confirm replacement and supply the reviewed version and a recalculation reason.");
+        }
+        var rows = jdbcTemplate.query("""
+                SELECT id, period_id, division_id, version, status, run_type, maker_id
+                FROM public.payroll_batches WHERE id = ? FOR UPDATE
+                """, (rs, n) -> new Object[]{rs.getLong("period_id"), rs.getLong("division_id"),
+                        rs.getLong("version"), rs.getString("status"), rs.getString("run_type"),
+                        rs.getObject("maker_id", Long.class)}, batchId);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Batch not found in your scope.");
+        Object[] row = rows.getFirst();
+        if (!Long.valueOf(currentUserId()).equals(row[5])) throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "Only the batch maker can replace the draft calculation from salary sources.");
+        if (!"DRAFT".equals(row[3]) || !MONTHLY_RUN_TYPE.equals(row[4])) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Only a calculated DRAFT monthly batch can be recalculated from salary sources.");
+        }
+        if (!request.version().equals(row[2])) throw new ResponseStatusException(HttpStatus.CONFLICT, "Batch changed. Refresh before recalculating.");
+        long periodId = (Long) row[0];
+        long divisionId = (Long) row[1];
+        Period period = requireOpenPeriod(periodId);
+        Division division = requireDivision(divisionId);
+        if (!canAccessDivision(divisionId) || period.organizationId() != division.organizationId()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Batch is outside the authorized payroll scope.");
+        }
+        Integer protectedRows = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM public.salary_transactions
+                WHERE payroll_batch_id = ? AND status NOT IN ('CALCULATED', 'VERIFIED')
+                """, Integer.class, batchId);
+        if (protectedRows != null && protectedRows > 0) throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Resolve held or transferred rows before recalculating; their workflow cannot be replaced.");
+        String previous = jdbcTemplate.queryForObject("""
+                SELECT jsonb_build_object('batch', to_jsonb(b))::text
+                FROM public.payroll_batches b WHERE b.id = ?
+                """, String.class, batchId);
+        List<Component> components = loadActiveComponents();
+        List<EmployeeRef> employees = loadEmployeesWithValues(divisionId, period.startDate(), periodId, MONTHLY_RUN_TYPE);
+        if (components.isEmpty() || employees.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "No active components or eligible employees with salary sources remain.");
+        var values = loadEffectiveValues(employees, period.startDate());
+        jdbcTemplate.queryForObject("SELECT app.reset_draft_payroll(?, ?, ?)", Integer.class,
+                batchId, request.version(), request.reason().trim());
+        Calculation result = calculateBatch(batchId, period, employees, components, values);
+        jdbcTemplate.queryForObject("""
+                SELECT app.write_audit_log('PAYROLL_RECALCULATE','PAYROLL_BATCH',?::varchar,
+                    ?::bigint,?::bigint,?::jsonb,jsonb_build_object('gross',?::numeric,'deductions',?::numeric,
+                    'employees',?::integer),?::text,NULL::uuid)
+                """, Long.class, String.valueOf(batchId), division.wingId(), divisionId, previous,
+                result.gross(), result.deductions(), employees.size(), request.reason().trim());
+        return getBatchSummary(batchId);
     }
 
     @Transactional(
@@ -366,13 +445,22 @@ public class PayrollBatchService {
                        w.name AS wing_name,
                        b.created_at, b.submitted_at, b.finalized_at,
                        mu.display_name AS maker_name,
-                       cu.display_name AS checker_name
+                       cu.display_name AS checker_name,
+                       submission.user_id AS submitted_by,
+                       COALESCE(su.display_name, submission.username) AS submitted_by_name
                 FROM public.payroll_batches b
                 JOIN public.payroll_periods p ON p.id = b.period_id
                 LEFT JOIN public.divisions d ON d.id = b.division_id
                 LEFT JOIN public.wings w ON w.id = b.wing_id
                 LEFT JOIN public.users mu ON mu.id = b.maker_id
                 LEFT JOIN public.users cu ON cu.id = b.checker_id
+                LEFT JOIN LATERAL (
+                    SELECT a.user_id, a.username FROM public.audit_logs a
+                    WHERE a.entity_type = 'PAYROLL_BATCH'
+                      AND a.entity_id = b.id::varchar AND a.action = 'PAYROLL_SUBMIT'
+                    ORDER BY a.id DESC LIMIT 1
+                ) submission ON true
+                LEFT JOIN public.users su ON su.id = submission.user_id
                 WHERE b.id = ?
                 """,
                 (rs, rowNum) -> new PayrollBatchDetailResponse(
@@ -397,7 +485,9 @@ public class PayrollBatchService {
                         rs.getObject("submitted_at", OffsetDateTime.class),
                         rs.getString("maker_name"),
                         rs.getString("checker_name"),
-                        rs.getObject("finalized_at", OffsetDateTime.class)
+                        rs.getObject("finalized_at", OffsetDateTime.class),
+                        rs.getObject("submitted_by", Long.class),
+                        rs.getString("submitted_by_name")
                 ),
                 batchId
         );
@@ -481,7 +571,9 @@ public class PayrollBatchService {
                     header.submittedAt(),
                     header.makerName(),
                     header.checkerName(),
-                    header.finalizedAt()
+                    header.finalizedAt(),
+                    header.submittedBy(),
+                    header.submittedByName()
             ));
         }
 
@@ -642,7 +734,7 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
         return jdbcTemplate.query(
                 """
                 SELECT salary_component_id, component_code_snapshot,
-                       component_name_snapshot, category_snapshot, amount
+                       component_name_snapshot, category_snapshot, amount, source_details
                 FROM public.salary_transaction_lines
                 WHERE salary_transaction_id = ?
                 ORDER BY category_snapshot DESC, component_code_snapshot
@@ -652,7 +744,7 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
                         rs.getString("component_code_snapshot"),
                         rs.getString("component_name_snapshot"),
                         rs.getString("category_snapshot"),
-                        rs.getBigDecimal("amount")
+                        rs.getBigDecimal("amount"), rs.getString("source_details")
                 ),
                 transactionId
         );
@@ -916,11 +1008,11 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
                 INSERT INTO public.salary_transaction_lines (
                     salary_transaction_id, salary_component_id,
                     component_code_snapshot, component_name_snapshot,
-                    category_snapshot, rule_version, amount, calculation_basis
+                    category_snapshot, rule_version, amount, calculation_basis, source_details
                 )
                 SELECT ?, salary_component_id, component_code_snapshot,
                        component_name_snapshot, category_snapshot,
-                       rule_version, amount, calculation_basis
+                       rule_version, amount, calculation_basis, source_details
                 FROM public.salary_transaction_lines
                 WHERE salary_transaction_id = ?
                 """,
@@ -1332,7 +1424,7 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
         return base.multiply(component.rate()).setScale(0, java.math.RoundingMode.HALF_UP);
     }
 
-    private Map<Long, Map<Long, BigDecimal>> loadEffectiveValues(
+    private Map<Long, Map<Long, SourceValue>> loadEffectiveValues(
             List<EmployeeRef> employees,
             java.time.LocalDate onDate
     ) {
@@ -1355,7 +1447,11 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
 
         List<Object[]> rows = jdbcTemplate.query(
                 """
-                SELECT employee_id, salary_component_id, amount
+                SELECT employee_id, salary_component_id, amount,
+                       jsonb_build_object('kind','ENTITLEMENT','valueId',id,'source',source,
+                           'effectiveFrom',effective_from,'effectiveTo',effective_to,
+                           'importJobId',import_job_id,'sheetId',import_job_sheet_id,
+                           'row',import_row_number)::text AS source_details
                 FROM public.employee_salary_values
                 WHERE employee_id IN (""" + placeholders + """
                 )
@@ -1366,17 +1462,17 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
                 (rs, rowNum) -> new Object[]{
                         rs.getLong("employee_id"),
                         rs.getLong("salary_component_id"),
-                        rs.getBigDecimal("amount")
+                        new SourceValue(rs.getBigDecimal("amount"), rs.getString("source_details"))
                 },
                 args.toArray()
         );
 
-        Map<Long, Map<Long, BigDecimal>> values = new LinkedHashMap<>();
+        Map<Long, Map<Long, SourceValue>> values = new LinkedHashMap<>();
 
         for (Object[] row : rows) {
             long employeeId = ((Number) row[0]).longValue();
             long componentId = ((Number) row[1]).longValue();
-            BigDecimal amount = (BigDecimal) row[2];
+            SourceValue amount = (SourceValue) row[2];
 
             values.computeIfAbsent(employeeId, k -> new LinkedHashMap<>())
                     .putIfAbsent(componentId, amount);
@@ -1384,6 +1480,8 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
 
         return values;
     }
+
+    private record SourceValue(BigDecimal amount, String sourceDetails) {}
 
     private void audit(
             long batchId,

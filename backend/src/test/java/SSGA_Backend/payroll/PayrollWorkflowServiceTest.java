@@ -54,6 +54,26 @@ class PayrollWorkflowServiceTest {
     }
 
     @Test
+    void readinessIdentifiesTheEmployeeForEachBlockingIssue() {
+        jdbc.row("FROM public.payroll_batches", batchRow("DRAFT"));
+        Map<String, Object> transaction = new LinkedHashMap<>();
+        transaction.put("id", 91L);
+        transaction.put("hrms_id_snapshot", "SYN-001");
+        transaction.put("name_snapshot", "Synthetic Employee");
+        transaction.put("status", "DRAFT");
+        transaction.put("line_count", 0);
+        jdbc.row("FROM public.salary_transactions st", transaction);
+
+        PayrollReadinessResponse response = service.readiness(11L);
+
+        assertEquals(false, response.readyToVerify());
+        assertEquals(1, response.rowIssues().size());
+        assertEquals(91L, response.rowIssues().getFirst().transactionId());
+        assertEquals("SYN-001", response.rowIssues().getFirst().hrmsId());
+        assertEquals(response.issues(), response.rowIssues().getFirst().issues());
+    }
+
+    @Test
     void approveUsesTheAuthoritativeReviewRoutine() {
         jdbc.answer("app.review_payroll_batch", 5L);
 

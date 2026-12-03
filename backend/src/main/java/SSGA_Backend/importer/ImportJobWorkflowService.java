@@ -518,7 +518,9 @@ public class ImportJobWorkflowService {
                 response.uploadedByName(),
                 response.submittedByName(),
                 response.approvedByName(),
-                response.finalizedByName()
+                response.finalizedByName(),
+                response.submittedAt(), response.approvedAt(), response.finalizedAt(),
+                response.assignedApprovers()
         );
     }
 
@@ -2854,7 +2856,14 @@ public class ImportJobWorkflowService {
                        u.display_name AS uploaded_by_name,
                        s.display_name AS submitted_by_name,
                        a.display_name AS approved_by_name,
-                       f.display_name AS finalized_by_name
+                       f.display_name AS finalized_by_name,
+                       j.submitted_at, j.approved_at, j.finalized_at,
+                       (SELECT string_agg(assignee.display_name, ', ' ORDER BY assignee.display_name)
+                        FROM public.import_job_assignments assignment
+                        JOIN app.find_assignable_users() assignee ON assignee.user_id = assignment.user_id
+                        WHERE assignment.import_job_id = j.id
+                          AND assignment.assignment_role = 'APPROVER' AND assignment.is_active
+                       ) AS assigned_approvers
                 FROM public.import_jobs j
                 LEFT JOIN app.find_assignable_users() u ON u.user_id = j.uploaded_by
                 LEFT JOIN app.find_assignable_users() s ON s.user_id = j.submitted_by
@@ -2880,7 +2889,11 @@ public class ImportJobWorkflowService {
                         rs.getString("uploaded_by_name"),
                         rs.getString("submitted_by_name"),
                         rs.getString("approved_by_name"),
-                        rs.getString("finalized_by_name")
+                        rs.getString("finalized_by_name"),
+                        rs.getObject("submitted_at", java.time.OffsetDateTime.class),
+                        rs.getObject("approved_at", java.time.OffsetDateTime.class),
+                        rs.getObject("finalized_at", java.time.OffsetDateTime.class),
+                        rs.getString("assigned_approvers")
                 ),
                 jobId
         );

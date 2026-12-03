@@ -3,6 +3,7 @@ import Login from './pages/admin/Login.jsx'
 import AppShell from './components/AppShell.jsx'
 import { authApi } from './services/api.js'
 import { Alert } from './components/ui.jsx'
+import { loginDestination } from './lib/importGuards.js'
 import './App.css'
 import './styles/theme.css'
 
@@ -22,11 +23,12 @@ export default function App() {
     }
 
     setSessionError('')
-    window.location.hash = '#/dashboard'
+    window.location.hash = loginDestination(window.location.hash)
   }, [])
 
   const handleSignOut = useCallback(async () => {
     await authApi.logout()
+    window.location.hash = '#/dashboard'
     setUser(null)
     setSessionError('')
   }, [])
@@ -83,7 +85,7 @@ export default function App() {
         user={user}
         onActivated={(activeUser) => {
           setUser(activeUser)
-          window.location.hash = '#/dashboard'
+          window.location.hash = loginDestination(window.location.hash)
         }}
         onSignOut={handleSignOut}
       />

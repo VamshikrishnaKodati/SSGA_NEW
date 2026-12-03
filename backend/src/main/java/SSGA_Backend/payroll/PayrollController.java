@@ -134,6 +134,13 @@ public class PayrollController {
         );
     }
 
+    @PostMapping("/{batchId}/recalculate")
+    @PreAuthorize("hasRole('SYS_ADMIN') or hasAuthority('payroll.prepare')")
+    public ResponseEntity<PayrollBatchDetailResponse> recalculate(@PathVariable long batchId,
+            @RequestBody PayrollRecalculateRequest request) {
+        return ResponseEntity.ok(payrollBatchService.recalculate(batchId, request));
+    }
+
     @GetMapping("/{batchId}/readiness")
     @PreAuthorize(
             "hasRole('SYS_ADMIN') "

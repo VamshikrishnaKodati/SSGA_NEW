@@ -53,8 +53,8 @@ test('maker verifies, approver approves, finalizer locks a payroll batch', async
 
   const finalizer = await loginAs(browser, 'fin_finalizer')
   await openBatch(finalizer.page)
-  await finalizer.page.getByRole('region', { name: 'Finalize & lock' })
-    .getByRole('button', { name: 'Finalize & lock', exact: true })
+  await finalizer.page.getByRole('region', { name: 'Finalize & lock payroll' })
+    .getByRole('button', { name: 'Finalize & lock payroll', exact: true })
     .click()
   await finalizer.page.getByLabel(/I confirm finalization/).check()
   await finalizer.page.getByRole('button', { name: 'Confirm & finalize' }).click()

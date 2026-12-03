@@ -18,14 +18,14 @@ export const ROLES = {
 
 export const ROLE_LABELS = {
   [ROLES.SYSTEM_ADMIN]: 'System Administrator',
-  [ROLES.ORG_ADMIN]: 'Organization Administrator',
+  [ROLES.ORG_ADMIN]: 'Organization / HR Administrator',
   [ROLES.WING_ADMIN]: 'Wing Administrator',
   [ROLES.DIVISION_ADMIN]: 'Division Administrator',
   [ROLES.PAYROLL_OPERATOR]: 'Salary / Payroll Operator',
   [ROLES.APPROVING_AUTHORITY]: 'Approving Authority',
   [ROLES.PAYROLL_FINALIZER]: 'Payroll Finalizer',
   [ROLES.REPORT_USER]: 'Report User',
-  [ROLES.EMPLOYEE_SELF]: 'Employee (self service)',
+  [ROLES.EMPLOYEE_SELF]: 'Employee',
   [ROLES.AUDITOR]: 'Auditor',
   [ROLES.HR_ADMIN]: 'HR Administrator',
   [ROLES.DATA_IMPORT_OPERATOR]: 'Data Import Operator',
@@ -56,6 +56,10 @@ export function canonicalRole(roleCode) {
   const code = String(roleCode).replace(/^ROLE_/, '')
   return ROLE_ALIASES[code] || `ROLE_${code}`
 }
+
+export const SRS_ROLE_CODES = [ROLES.SYSTEM_ADMIN, ROLES.ORG_ADMIN, ROLES.WING_ADMIN,
+  ROLES.DIVISION_ADMIN, ROLES.PAYROLL_OPERATOR, ROLES.APPROVING_AUTHORITY,
+  ROLES.REPORT_USER, ROLES.EMPLOYEE_SELF, ROLES.AUDITOR]
 
 const ROLE_PRIORITY = [
   ROLES.SYSTEM_ADMIN,
@@ -160,7 +164,7 @@ export const NAV_GROUPS = [
         id: 'imports',
         label: 'Data import',
         icon: 'upload',
-        any: ['salary.manage', 'payroll.prepare', 'employee.create', ROLES.PAYROLL_FINALIZER],
+        any: ['salary.manage', 'payroll.prepare', 'employee.create', 'payroll.approve', 'payroll.finalize'],
       },
     ],
   },

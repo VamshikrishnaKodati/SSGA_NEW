@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { actor, sql, send, json } from './helpers.js'
 
@@ -122,6 +122,32 @@ test('CAL-01/04/07 WF-01..08: exact baseline, independent handoffs, rollback, si
   let lock
   try {
     await json(maker.api, 'POST', '/auth/active-assignment', { assignmentId: 1 })
+    const workbook = new URL('../tests/fixtures/payroll-proof.xlsx', import.meta.url)
+    const mapping = JSON.parse(await readFile(new URL('../tests/fixtures/payroll-proof-mapping.json', import.meta.url), 'utf8'))
+    const upload = await send(maker.api, 'POST', '/import/jobs/upload', { multipart: { file: {
+      name: 'payroll-proof.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: await readFile(workbook),
+    } } })
+    expect(upload.ok(), await upload.text()).toBe(true)
+    const { jobId } = await upload.json()
+    await json(maker.api, 'POST', `/import/jobs/${jobId}/analyze`)
+    await json(maker.api, 'PUT', `/import/jobs/${jobId}/sheets/0/mapping`, mapping)
+    const validation = await json(maker.api, 'POST', `/import/jobs/${jobId}/sheets/0/validate`)
+    await save('00-validation.json', validation)
+    expect(validation.errorRows, JSON.stringify(validation.issues)).toBe(0)
+    expect((await json(maker.api, 'POST', `/import/jobs/${jobId}/submit`)).status).toBe('AWAITING_APPROVAL')
+    expect((await json(checker.api, 'POST', `/import/jobs/${jobId}/approve`)).status).toBe('APPROVED')
+    const committed = await json(finalizer.api, 'POST', `/import/jobs/${jobId}/finalize`)
+    expect(committed.status).toBe('IMPORTED')
+    expect(committed.importedRows).toBe(8)
+    const imported = databaseRows(`SELECT e.hrms_id,c.component_code,v.amount FROM employee_salary_values v JOIN employees e ON e.id=v.employee_id JOIN salary_components c ON c.id=v.salary_component_id WHERE v.import_job_id=${jobId} ORDER BY e.hrms_id,c.component_code`)
+    expect(imported).toHaveLength(8)
+    for (const employee of expected) for (const [code, amount] of Object.entries(employee.components)) {
+      expect(paise(imported.find(row => row.hrms_id === employee.hrmsId && row.component_code === code).amount)).toBe(paise(amount))
+    }
+    await finalizer.page.goto(`/#/imports?jobId=${jobId}`)
+    await expect(finalizer.page.getByText('Last confirmed status: Import complete', { exact: true })).toBeVisible()
+    await finalizer.page.screenshot({ path: path.join(evidenceDir, '00-import-complete.png'), fullPage: true })
+    await save('00-import.json', { jobId, validation, committed, imported })
     const generated = await json(maker.api, 'POST', '/payroll/batches/generate', { periodId: 1, divisionId: 1, runType: 'MONTHLY' })
     const id = generated.batchId
     await save('baseline-batch.json', { database: process.env.SSGA_INTEGRATION_DB, batchId: id, period: 'October 2026', divisionId: 1 })
@@ -140,7 +166,40 @@ test('CAL-01/04/07 WF-01..08: exact baseline, independent handoffs, rollback, si
       await maker.page.screenshot({ path: path.join(evidenceDir, employee.hrmsId + '-components.png'), fullPage: true })
       await drawer.getByRole('button', { name: 'Close', exact: true }).click()
     }
-    // The build supports component correction, not a full source-data recalculation endpoint.
+    for (const row of detail.transactions) for (const line of row.lines) {
+      const source = JSON.parse(line.sourceDetails)
+      expect(source.kind).toBe('ENTITLEMENT')
+      expect(source.importJobId).toBe(jobId)
+    }
+    const beforeRecalculation = detail.version
+    expect(() => sql(`SELECT app.reset_draft_payroll(${id}, ${detail.version}, 'Missing database identity')`)).toThrow(/Only the scoped batch maker/)
+    expect((await send(maker.api, 'POST', `/payroll/batches/${id}/recalculate`, { data: { confirmed: false, version: detail.version, reason: 'Unconfirmed' } })).status()).toBe(400)
+    sql("UPDATE employee_salary_values SET amount=5100 WHERE employee_id=1 AND salary_component_id=3 AND effective_from='2026-01-01'")
+    await maker.page.getByRole('button', { name: 'Recalculate from sources', exact: true }).click()
+    await maker.page.locator('#reason-input').fill('Synthetic changed source allowance')
+    await maker.page.getByRole('button', { name: 'Confirm recalculation', exact: true }).click()
+    await expect(maker.page.getByRole('region', { name: 'Payroll batch summary' })).toContainText('67,850.25')
+    detail = await json(maker.api, 'GET', `/payroll/batches/${id}`)
+    expect(paise(detail.netTotal)).toBe(6785025)
+    expect((await send(maker.api, 'POST', `/payroll/batches/${id}/recalculate`, { data: { confirmed: true, version: beforeRecalculation, reason: 'Stale source review' } })).status()).toBe(409)
+    const races = await Promise.all([1, 2].map(() => send(maker.api, 'POST', `/payroll/batches/${id}/recalculate`, { data: { confirmed: true, version: detail.version, reason: 'Synthetic concurrent recalculation' } })))
+    expect(races.map(result => result.status()).sort()).toEqual([200, 409])
+    detail = await json(maker.api, 'GET', `/payroll/batches/${id}`)
+    const retainedIds = detail.transactions.map(row => row.transactionId)
+    sql('UPDATE employee_salary_values SET amount=999999 WHERE employee_id=1 AND salary_component_id=2')
+    expect((await send(maker.api, 'POST', `/payroll/batches/${id}/recalculate`, { data: { confirmed: true, version: detail.version, reason: 'Synthetic invalid source rollback' } })).status()).toBe(409)
+    const unchanged = await json(maker.api, 'GET', `/payroll/batches/${id}`)
+    expect(unchanged.version).toBe(detail.version)
+    expect(unchanged.transactions.map(row => row.transactionId)).toEqual(retainedIds)
+    sql('UPDATE employee_salary_values SET amount=2000 WHERE employee_id=1 AND salary_component_id=2')
+    sql("UPDATE employee_salary_values SET amount=5000 WHERE employee_id=1 AND salary_component_id=3 AND effective_from='2026-01-01'")
+    for (let repeat = 0; repeat < 2; repeat++) {
+      detail = await json(maker.api, 'POST', `/payroll/batches/${id}/recalculate`, { confirmed: true, version: detail.version, reason: 'Synthetic stable source repeat' })
+      expect(sql(`SELECT count(*) FROM salary_transaction_lines l JOIN salary_transactions t ON t.id=l.salary_transaction_id WHERE t.payroll_batch_id=${id}`)).toBe('8')
+      proveCalculation(await json(maker.api, 'GET', `/payroll/batches/${id}`))
+    }
+    await save('draft-recalculation.json', { beforeRecalculation, reviewedVersion: detail.version, concurrentStatuses: races.map(result => result.status()), rollbackRetainedIds: retainedIds })
+    detail = await json(maker.api, 'GET', `/payroll/batches/${id}`)
     const transaction = detail.transactions.find(row => row.hrmsId === 'EMP-001')
     const correction = { componentId: 3, amount: '5000.00', reason: 'Synthetic repeatability check' }
     for (let i = 0; i < 2; i++) {
@@ -178,16 +237,20 @@ test('CAL-01/04/07 WF-01..08: exact baseline, independent handoffs, rollback, si
     await json(checker.api, 'POST', `/payroll/batches/${id}/approve`)
     detail = await snapshot(finalizer, id, '04-approved')
     const history = await json(checker.api, 'GET', `/payroll/batches/${id}/approvals`)
+    expect(history.find(row => row.action === 'APPROVE').batchVersion).toBe(detail.version)
+    expect(Number(sql(`SELECT batch_version FROM salary_approvals WHERE entity_type='PAYROLL_BATCH' AND entity_id=${id} AND action='APPROVE'`))).toBe(detail.version)
+    expect((await send(maker.api, 'POST', `/payroll/batches/${id}/recalculate`, { data: { confirmed: true, version: detail.version, reason: 'Forbidden approved recalculation' } })).status()).toBe(409)
     expect(history.map(row => row.action)).toEqual(['REJECT', 'APPROVE'])
     for (const row of history) {
       expect(row.actedBy).toBe(2)
+      expect(row.batchVersion).toBeGreaterThan(0)
       expect(Number.isNaN(Date.parse(row.actedAt))).toBe(false)
     }
     await save('approval-history.json', {
       observedApprovedBatchVersion: detail.version, history,
       limitation: 'This test records the observed version; salary_approvals does not persist the approved batch version.',
     })
-    await expect(finalizer.page.getByRole('button', { name: 'Finalize & lock', exact: true })).toBeVisible()
+    await expect(finalizer.page.getByRole('button', { name: 'Finalize & lock payroll', exact: true })).toBeVisible()
     expect(sql(`SELECT count(*) FROM salary_statements`)).toBe('0')
 
     // Block the audit write, then cancel it before commit to prove atomic rollback.

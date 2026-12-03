@@ -413,21 +413,7 @@ export default function Dashboard({ user, ability, onNavigate, onSessionExpired 
                 </div>
                 <WingBarChart data={wingChart} total={filteredEmployees.length} />
               </div>
-              <div className="chart-card">
-                <div className="chart-head">
-                  <h4>Active vs inactive</h4>
-                  <span className="chart-note">Donut · employee status</span>
-                </div>
-                <DonutChart
-                  title="Employee status"
-                  value={formatNumber(filteredEmployees.length)}
-                  segments={[
-                    { label: 'Active', value: activeFiltered, color: '#064734' },
-                    { label: 'Inactive', value: inactiveFiltered, color: '#74859a' },
-                  ].filter((s) => s.value > 0)}
-                  size={150}
-                />
-              </div>
+              <Kpi label="Employees in scope" value={formatNumber(filteredEmployees.length)} foot={`${activeFiltered} active ? ${inactiveFiltered} inactive`} icon="users" />
               <div className="chart-card">
                 <div className="chart-head">
                   <h4>Monthly net salary trend</h4>
@@ -439,13 +425,6 @@ export default function Dashboard({ user, ability, onNavigate, onSessionExpired 
           )}
           {canPayroll && (
             <>
-              <div className="chart-card">
-                <div className="chart-head">
-                  <h4>Earnings vs deductions</h4>
-                  <span className="chart-note">Stacked column · net vs deductions</span>
-                </div>
-                <StackedBarChart data={monthlyChart} title="Earnings vs deductions" />
-              </div>
               <div className="chart-card">
                 <div className="chart-head">
                   <h4>Payroll batch status</h4>
@@ -1032,40 +1011,6 @@ function LineChart({ data, title }) {
           return <text key={i} x={x} y={height - 6} textAnchor="middle" fontSize="9" fill="#53665d">{d.label}</text>
         })}
         <text x={pad} y={pad - 10} fontSize="10" fill="#74859a">{formatCompactCurrency(max)}</text>
-      </svg>
-    </div>
-  )
-}
-
-function StackedBarChart({ data, title }) {
-  if (!data.length) return <EmptyChart title={title} />
-  const width = 320
-  const height = 160
-  const pad = 36
-  const barW = 30
-  const gap = 14
-  const max = Math.max(1, ...data.map((d) => d.net + d.ded))
-
-  return (
-    <div className="chart-card">
-      <div className="chart-head">
-        <h4>{title}</h4>
-        <span className="chart-note">Stacked column · net vs deductions</span>
-      </div>
-      <svg className="chart-svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
-        {data.map((d, i) => {
-          const x = pad + i * (barW + gap)
-          const totalH = ((d.net + d.ded) / max) * (height - pad - 20)
-          const netH = (d.net / max) * (height - pad - 20)
-          const y = height - pad - totalH
-          return (
-            <g key={i}>
-              <rect x={x} y={y + netH} width={barW} height={Math.max(0, totalH - netH)} fill="#9a6208" />
-              <rect x={x} y={y} width={barW} height={netH} fill="#064734" />
-              <text x={x + barW / 2} y={height - 8} textAnchor="middle" fontSize="9" fill="#53665d">{d.label}</text>
-            </g>
-          )
-        })}
       </svg>
     </div>
   )

@@ -14,12 +14,12 @@ export function useWorkflowNotifications(user, ability, enabled, onSessionExpire
     let active = true
     let timer
     const controller = new AbortController()
-    const actor = { id: user.userId, canApprove: ability.has('payroll.approve') }
+    const actor = { id: user.userId, canApprove: ability.has('payroll.approve'), canFinalize: ability.has('payroll.finalize') }
     const sources = []
-    if (actor.canApprove || ability.hasAny('import.manage', 'salary.manage', 'payroll.prepare', 'payroll.submit')) {
+    if (actor.canApprove || actor.canFinalize || ability.hasAny('import.manage', 'salary.manage', 'payroll.prepare', 'payroll.submit')) {
       sources.push(['import', () => importApi.listJobs({ signal: controller.signal })])
     }
-    if (actor.canApprove || ability.hasAny('payroll.prepare', 'payroll.submit')) {
+    if (actor.canApprove || actor.canFinalize || ability.hasAny('payroll.prepare', 'payroll.submit')) {
       sources.push(['payroll', () => payrollApi.listBatches(undefined, { signal: controller.signal })])
     }
     if (ability.has('payslip.view_self') && !ability.has('statement.view')) {

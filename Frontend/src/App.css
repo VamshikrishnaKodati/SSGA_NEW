@@ -1746,3 +1746,15 @@
 .sheet-tab-dot { display: inline-block; width: 5px; height: 5px; margin-left: 6px; border-radius: 50%; background: var(--accent, #064734); vertical-align: middle; }
 .confidence-chip { margin-left: 6px; }
 
+.import-workflow-track { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0 0 12px; list-style: none; }
+.import-workflow-track li + li::before { content: '→'; margin-right: 8px; color: var(--text-muted); }
+.import-workflow-track [aria-current="step"] { font-weight: 700; color: var(--accent, #064734); }
+
+
+.report-comparison { margin: 16px 0; }
+.report-comparison-series { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.report-comparison-series > span:first-child { min-width: 85px; }
+.report-comparison-bar { height: 14px; min-width: 2px; max-width: 60%; background: #064734; }
+.report-comparison-bar.deductions { background: #9a6208; }
+.dashboard-record-list { display: grid; gap: 10px; }
+.dashboard-record-list > div { padding: 10px 0; border-bottom: 1px solid var(--border); }

@@ -19,7 +19,7 @@ const EMPTY_FILTERS = {
   recordId: '',
 }
 
-export default function AuditTrail({ onSessionExpired }) {
+export default function AuditTrail({ onSessionExpired, compact = false }) {
   const [filters, setFilters] = useState(EMPTY_FILTERS)
   const [page, setPage] = useState({
     events: [],
@@ -80,15 +80,16 @@ export default function AuditTrail({ onSessionExpired }) {
     { key: 'entityId', label: 'Record ID' },
     { key: 'divisionId', label: 'Division', render: (row) => row.divisionId ?? '—' },
     { key: 'reason', label: 'Reason', render: (row) => row.reason || '—' },
+    { key: 'changes', label: 'Recorded status and totals', render: row => <details><summary>Before / after</summary><p>Only recorded status, version, employee counts and payroll totals are shown.</p><pre>{`Before: ${row.beforeSummary || 'Not recorded'}\nAfter: ${row.afterSummary || 'Not recorded'}`}</pre></details> },
   ]
 
   return (
     <>
-      <PageHeader
+      {!compact && <PageHeader
         title="Audit trail"
         subtitle="Read-only history of material actions in your scope"
         breadcrumbs={['Administration', 'Audit trail']}
-      />
+      />}
 
       {error && <Alert kind="error" title="Audit events could not be loaded">{error}</Alert>}
 

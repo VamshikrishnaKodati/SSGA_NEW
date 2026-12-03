@@ -6,7 +6,7 @@ export function sql(query) {
   if (!/^ssga_it_[a-f0-9]{12}$/.test(name || '')) throw new Error('Disposable database required')
   const uri = new URL(process.env.SSGA_TEST_DB_URL)
   if (uri.pathname !== '/' + name || uri.hostname !== '127.0.0.1') throw new Error('Database mismatch')
-  return execFileSync('psql', ['-X', '-w', '-At', '-d', uri.href, '-v', 'ON_ERROR_STOP=1', '-c', query], {
+  return execFileSync('psql', ['-X', '-w', '-q', '-At', '-d', uri.href, '-v', 'ON_ERROR_STOP=1', '-c', query], {
     encoding: 'utf8', timeout: 15000, env: { ...process.env, PGCONNECT_TIMEOUT: '5' },
   }).trim()
 }

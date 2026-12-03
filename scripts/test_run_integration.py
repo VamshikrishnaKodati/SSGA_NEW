@@ -41,9 +41,10 @@ class BootstrapManifestTest(unittest.TestCase):
             self.assertFalse(any(n.startswith(prefix) for n in names), prefix)
 
     def test_scope_contract_migrations_come_last(self):
-        self.assertEqual(runner.bootstrap_files()[-4:],
+        self.assertEqual(runner.bootstrap_files()[-5:],
                          ['55_import_scope_snapshot.sql', '56_import_contract_versions.sql',
-                          '57_import_rejection_visibility.sql', '58_import_temp_hrms_allocator.sql'])
+                          '57_import_rejection_visibility.sql', '58_import_temp_hrms_allocator.sql',
+                          '59_payroll_review_version_and_sources.sql'])
 
 
 if __name__ == '__main__':

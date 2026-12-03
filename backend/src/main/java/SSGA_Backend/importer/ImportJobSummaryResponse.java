@@ -15,7 +15,8 @@ public record ImportJobSummaryResponse(
         String submittedAt,
         String approvers,
         boolean returnedForCorrection,
-        WorkflowContext workflow
+        WorkflowContext workflow,
+        String operation
 ) {
     public record WorkflowContext(
             String periodStart, String periodEnd, String scopeLabel,

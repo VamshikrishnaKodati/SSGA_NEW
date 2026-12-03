@@ -20,3 +20,4 @@ dist-ssr/
 /Frontend/.tmp-*.mjs
 
 __pycache__/
+.vercel/

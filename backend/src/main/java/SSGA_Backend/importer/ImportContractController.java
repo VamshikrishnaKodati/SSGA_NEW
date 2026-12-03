@@ -58,11 +58,58 @@ public class ImportContractController {
             int column = 0;
             Set<String> omitted = new HashSet<>(Set.of("divisionId", "transactionStatus", "componentName", "category"));
             if (wide) omitted.addAll(Set.of("componentCode", "amount"));
-            for (var field : contract.get("fields")) if (!omitted.contains(field.get("key").asText())) {
-                if (identifiers.contains(field.get("key").asText())) data.setDefaultColumnStyle(column, text);
-                header.createCell(column++).setCellValue(field.get("label").asText());
+            Set<String> required = new HashSet<>();
+            for (var requirement : contract.path("groups")) {
+                if (requirement.has("layout") && !requirement.get("layout").asText().equals(wide ? "WIDE" : "LONG")) continue;
+                for (var choice : requirement.path("choices")) for (var token : choice) {
+                    if (!token.asText().startsWith("$")) required.add(token.asText());
+                }
             }
-            if (wide) for (var component : components) header.createCell(column++).setCellValue(component.get("component_code").toString());
+            Set<String> totals = Set.of("gross", "totalDeductions", "net");
+            String[] groups = {"Required or defaultable", "Optional employee details", "Salary components", "Reconciliation only"};
+            short[] colors = {org.apache.poi.ss.usermodel.IndexedColors.LIGHT_GREEN.getIndex(),
+                org.apache.poi.ss.usermodel.IndexedColors.GREY_25_PERCENT.getIndex(),
+                org.apache.poi.ss.usermodel.IndexedColors.LIGHT_CORNFLOWER_BLUE.getIndex(),
+                org.apache.poi.ss.usermodel.IndexedColors.LIGHT_YELLOW.getIndex()};
+            var drawing = data.createDrawingPatriarch();
+            for (int group = 0; group < groups.length; group++) {
+                int first = column;
+                var style = workbook.createCellStyle();
+                style.setFillForegroundColor(colors[group]);
+                style.setFillPattern(org.apache.poi.ss.usermodel.FillPatternType.SOLID_FOREGROUND);
+                style.setWrapText(true);
+                var bold = workbook.createFont(); bold.setBold(true); style.setFont(bold);
+                List<String> labels = new ArrayList<>();
+                for (var field : contract.get("fields")) {
+                    String key = field.get("key").asText();
+                    int fieldGroup = totals.contains(key) ? 3 : required.contains(key) ? 0 : 1;
+                    if (omitted.contains(key) || fieldGroup != group) continue;
+                    labels.add(field.get("label").asText());
+                }
+                if (wide && group == 2) for (var component : components) labels.add(component.get("component_code").toString());
+                for (String label : labels) {
+                    var cell = header.createCell(column); cell.setCellValue(label); cell.setCellStyle(style);
+                    data.setColumnWidth(column, Math.min(32, Math.max(18, label.length() + 2)) * 256);
+                    var anchor = workbook.getCreationHelper().createClientAnchor();
+                    anchor.setCol1(column); anchor.setRow1(0); anchor.setCol2(column + 3); anchor.setRow2(4);
+                    var comment = drawing.createCellComment(anchor);
+                    comment.setString(workbook.getCreationHelper().createRichTextString(groups[group]
+                        + (group == 3 ? ": compares totals; never map as a salary component." : ": see preparation rules and available SSGA defaults in Instructions.")));
+                    cell.setCellComment(comment); column++;
+                }
+                if (column > first) {
+                    String range = org.apache.poi.ss.util.CellReference.convertNumToColString(first) + ":"
+                        + org.apache.poi.ss.util.CellReference.convertNumToColString(column - 1);
+                    instructions.createRow(line++).createCell(0).setCellValue(groups[group] + " (Data " + range + ")");
+                }
+            }
+            for (var field : contract.get("fields")) if (identifiers.contains(field.get("key").asText())) {
+                for (var cell : header) if (cell.getStringCellValue().equals(field.get("label").asText())) {
+                    data.setDefaultColumnStyle(cell.getColumnIndex(), text);
+                }
+            }
+            header.setHeightInPoints(36);
+            if (column > 0) data.setAutoFilter(new org.apache.poi.ss.util.CellRangeAddress(0, 0, 0, column - 1));
             data.createFreezePane(0, 1);
             var lookups = workbook.createSheet("Lookups");
             lookups.createRow(0).createCell(0).setCellValue("Division code | name (authorized scope only)");

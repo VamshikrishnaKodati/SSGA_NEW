@@ -56,7 +56,7 @@ public class EmployeeService {
                 e.ward_id,
                 wa.name AS ward_name,
                 e.payroll_unit_id,
-                pu.name AS payroll_unit_name
+                pu.name AS payroll_unit_name, e.created_at
             FROM public.employees e
             LEFT JOIN public.divisions d ON d.id = e.division_id
             LEFT JOIN public.wings w ON w.id = d.wing_id
@@ -599,7 +599,7 @@ public class EmployeeService {
                 base.payrollUnitId(),
                 base.payrollUnitName(),
                 loadIdentities(base.id(), canViewPan),
-                loadBankAccounts(base.id(), canViewBank)
+                loadBankAccounts(base.id(), canViewBank), base.createdAt()
         );
     }
 
@@ -1304,7 +1304,7 @@ public class EmployeeService {
                 rs.getObject("payroll_unit_id", Long.class),
                 rs.getString("payroll_unit_name"),
                 List.of(),
-                List.of()
+                List.of(), rs.getObject("created_at", java.time.OffsetDateTime.class)
         );
     }
 

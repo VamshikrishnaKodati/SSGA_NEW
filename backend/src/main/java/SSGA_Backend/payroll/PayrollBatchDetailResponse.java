@@ -25,7 +25,9 @@ public record PayrollBatchDetailResponse(
         OffsetDateTime submittedAt,
         String makerName,
         String checkerName,
-        OffsetDateTime finalizedAt
+        OffsetDateTime finalizedAt,
+        Long submittedBy,
+        String submittedByName
 ) {
     public record TransactionDetail(
             long transactionId,
@@ -46,7 +48,8 @@ public record PayrollBatchDetailResponse(
             String componentCode,
             String componentName,
             String category,
-            BigDecimal amount
+            BigDecimal amount,
+            String sourceDetails
     ) {
     }
 }

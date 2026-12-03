@@ -198,3 +198,24 @@ export function applyProfile(draft, profile) {
     options: { ...(draft.options || {}), ...(profile?.options || {}) },
   }
 }
+
+export function visibleMappingFields(draft) {
+  return (TARGET_FIELDS[draft.type] || []).filter(([key]) => !(draft.options?.layout === 'WIDE' && ['componentCode', 'amount'].includes(key)))
+}
+
+export function contextualMappingDefaults(type, context) {
+  if (!context) return {}
+  const allowed = new Set((OPTION_FIELDS[type] || []).map(([key]) => key))
+  return Object.fromEntries(Object.entries({
+    payrollPeriodId: String(context.period.id), effectiveFromDefault: context.period.startDate,
+    divisionDefault: context.division.code || context.division.name,
+  }).filter(([key, value]) => allowed.has(key) && value))
+}
+
+export function changeMappingLayout(draft, layout) {
+  return { ...draft, options: { ...draft.options, layout },
+    columns: layout === 'WIDE' ? Object.fromEntries(Object.entries(draft.columns || {}).filter(([key]) => !['componentCode', 'amount'].includes(key))) : draft.columns,
+    components: layout === 'LONG' ? [{ code: '', header: '' }] : draft.components,
+    mappingResult: null, validation: null,
+  }
+}

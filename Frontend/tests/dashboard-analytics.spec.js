@@ -80,17 +80,22 @@ async function mockDashboardAPIs(page, user, overrides = {}) {
   })
 }
 
-test('Organization Admin sees all six scoped charts and filters them', async ({ page }) => {
+async function openAnalytics(page) {
+  await page.goto('/#/reports')
+  await page.getByRole('button', { name: 'Analytics', exact: true }).click()
+}
+
+test('Organization Admin uses scoped charts and filters in Reports', async ({ page }) => {
   await mockDashboardAPIs(page, USER)
 
-  await page.goto('/#/dashboard')
+  await openAnalytics(page)
 
-  await expect(page.getByRole('heading', { name: 'Organization dashboard' })).toBeVisible({ timeout: 20000 })
+  await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible({ timeout: 20000 })
+  await expect(page.getByRole('heading', { name: 'Earnings vs deductions', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Active vs inactive employees', exact: true })).toHaveCount(0)
   for (const title of [
     'Employee count by Wing',
-    'Active vs inactive employees',
     'Monthly net salary trend',
-    'Earnings vs deductions',
     'Payroll batch status',
     'Pending approvals by age',
   ]) {
@@ -105,7 +110,6 @@ test('Organization Admin sees all six scoped charts and filters them', async ({ 
   await expect(page.getByRole('list', { name: 'Employee count by Wing' })).toContainText('Finance')
   await expect(page.getByRole('img', { name: 'Monthly net salary trend' })).toContainText('Feb 2026')
   await expect(page.getByRole('img', { name: 'Monthly net salary trend' })).not.toContainText('Jan 2026')
-  await expect(page.getByRole('img', { name: 'Monthly earnings and deductions stacked bar chart' })).toContainText('Feb 2026')
   await expect(page.getByRole('img', { name: 'Pending approvals by age' })).toContainText('0-2 days')
 
   await page.getByRole('button', { name: 'Reset filters' }).click()
@@ -113,28 +117,19 @@ test('Organization Admin sees all six scoped charts and filters them', async ({ 
   await expect(page.getByRole('list', { name: 'Employee count by Wing' })).toContainText('Finance')
 })
 
-test('System Administrator sees the analytics section and all six charts', async ({ page }) => {
+test('System Administrator keeps shortcuts on dashboard and opens detailed analytics in Reports', async ({ page }) => {
   await mockDashboardAPIs(page, SYSTEM_ADMIN)
-
   await page.goto('/#/dashboard')
-
   await expect(page.getByRole('heading', { name: 'Administrator dashboard' })).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Organization analytics' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Organization analytics' })).toHaveCount(0)
   const workspaces = page.locator('.role-dashboard-links')
-  await expect(workspaces.getByRole('button').filter({ hasText: 'User management' })).toBeVisible()
-  await expect(workspaces.getByRole('button').filter({ hasText: 'Role management' })).toBeVisible()
-  await expect(workspaces.getByRole('button').filter({ hasText: 'Audit trail' })).toBeVisible()
-  const shortcutsBox = await workspaces.boundingBox()
-  const analyticsBox = await page.getByRole('region', { name: 'Organization analytics' }).boundingBox()
-  expect(shortcutsBox.y + shortcutsBox.height).toBeLessThanOrEqual(analyticsBox.y)
-  for (const title of [
-    'Employee count by Wing',
-    'Active vs inactive employees',
-    'Monthly net salary trend',
-    'Earnings vs deductions',
-    'Payroll batch status',
-    'Pending approvals by age',
-  ]) {
+  for (const label of ['User management', 'Role management', 'Audit trail']) {
+    await expect(workspaces.getByRole('button').filter({ hasText: label })).toBeVisible()
+  }
+  await page.getByRole('button', { name: 'Open Reports', exact: true }).click()
+  await page.getByRole('button', { name: 'Analytics', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Organization analytics' })).toBeVisible()
+  for (const title of ['Employee count by Wing', 'Monthly net salary trend', 'Payroll batch status', 'Pending approvals by age']) {
     await expect(page.getByRole('heading', { name: title })).toBeVisible()
   }
 })
@@ -145,7 +140,7 @@ test('long wing names wrap and chart panels stack on a small screen', async ({ p
     '/api/employees': API_FIXTURES['/api/employees'].map(row => row.wingId === 1 ? { ...row, wingName: wing } : row),
     '/api/divisions/my-scope': API_FIXTURES['/api/divisions/my-scope'].map(row => row.wingId === 1 ? { ...row, wingName: wing } : row),
   })
-  await page.goto('/#/dashboard')
+  await openAnalytics(page)
   const bars = page.getByRole('list', { name: 'Employee count by Wing' })
   await expect(bars.getByRole('listitem').first()).toContainText(wing)
   await expect(bars.getByRole('listitem').first().locator('strong')).toHaveText('2')
@@ -164,7 +159,7 @@ test('zero pending approvals shows an inbox action instead of an empty chart', a
   await mockDashboardAPIs(page, SYSTEM_ADMIN, {
     '/api/payroll/batches': API_FIXTURES['/api/payroll/batches'].filter(row => row.status !== 'SUBMITTED'),
   })
-  await page.goto('/#/dashboard')
+  await openAnalytics(page)
   await expect(page.getByRole('heading', { name: 'No pending approvals in this scope', exact: true })).toBeVisible()
   await expect(page.getByRole('img', { name: 'Pending approvals by age' })).toHaveCount(0)
   await page.screenshot({ path: '../.integration.local/dashboard-admin-review.png', fullPage: true })
@@ -182,7 +177,7 @@ test('a failed payroll request never appears as an empty approvals queue', async
     await route.fulfill({ status: 503, json: { message: 'Synthetic payroll request failed' } })
   })
   try {
-    await page.goto('/#/dashboard')
+    await openAnalytics(page)
     await expect(page.locator('[aria-busy="true"]')).toBeVisible()
     await expect(page.getByText('No pending approvals in this scope', { exact: true })).toHaveCount(0)
     release()
@@ -196,7 +191,7 @@ test('pending batches without valid dates are not reported as no pending approva
   await mockDashboardAPIs(page, SYSTEM_ADMIN, {
     '/api/payroll/batches': API_FIXTURES['/api/payroll/batches'].map(row => ({ ...row, status: row.status === 'SUBMITTED' ? 'UNDER_REVIEW' : row.status, submittedAt: null })),
   })
-  await page.goto('/#/dashboard')
+  await openAnalytics(page)
   await expect(page.getByRole('heading', { name: 'Pending approval ages unavailable', exact: true })).toBeVisible()
   await expect(page.getByText('1 pending batch has no valid submission date.')).toBeVisible()
   await expect(page.getByText('No pending approvals in this scope', { exact: true })).toHaveCount(0)
@@ -214,7 +209,7 @@ test('twelve payroll periods keep every data point with readable endpoint labels
     '/api/payroll/batches': periods.map(period => ({ batchId: period.id, periodId: period.id, periodLabel: period.label,
       divisionId: 10, divisionName: 'Water', status: 'FINALIZED', grossTotal: 120, deductionTotal: 20, netTotal: 100 })),
   })
-  await page.goto('/#/dashboard')
+  await openAnalytics(page)
   const chart = page.getByRole('img', { name: 'Monthly net salary trend', exact: true })
   await expect(chart.locator('circle')).toHaveCount(12)
   await expect(chart).toContainText('Jan 2026')

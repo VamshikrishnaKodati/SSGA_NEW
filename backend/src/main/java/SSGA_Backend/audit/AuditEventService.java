@@ -31,7 +31,8 @@ public class AuditEventService {
                     rs.getObject("wing_id", Long.class),
                     rs.getObject("division_id", Long.class),
                     rs.getString("reason"),
-                    rs.getObject("request_id", java.util.UUID.class)
+                    rs.getObject("request_id", java.util.UUID.class),
+                    rs.getString("before_summary"), rs.getString("after_summary")
             );
 
     private final JdbcTemplate jdbcTemplate;
@@ -58,7 +59,19 @@ public class AuditEventService {
 
         StringBuilder sql = new StringBuilder("""
                 SELECT id, occurred_at, user_id, username, action, entity_type,
-                       entity_id, wing_id, division_id, reason, request_id
+                       entity_id, wing_id, division_id, reason, request_id,
+                       jsonb_strip_nulls(jsonb_build_object(
+                           'status',coalesce(old_values->'status',old_values#>'{batch,status}'),
+                           'version',coalesce(old_values->'version',old_values#>'{batch,version}'),
+                           'gross',coalesce(old_values->'gross',old_values#>'{batch,gross_total}'),
+                           'deductions',coalesce(old_values->'deductions',old_values#>'{batch,deduction_total}'),
+                           'net',coalesce(old_values->'net',old_values#>'{batch,net_total}'),
+                           'employees',coalesce(old_values->'employees',old_values#>'{batch,employee_count}'))
+                       )::text AS before_summary,
+                       jsonb_strip_nulls(jsonb_build_object(
+                           'status',new_values->'status','version',new_values->'version',
+                           'gross',new_values->'gross','deductions',new_values->'deductions',
+                           'net',new_values->'net','employees',new_values->'employees'))::text AS after_summary
                 FROM public.audit_logs
                 WHERE true
                 """);

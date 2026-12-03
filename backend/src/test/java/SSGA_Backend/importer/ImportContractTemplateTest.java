@@ -39,6 +39,11 @@ class ImportContractTemplateTest {
                 if (cell.getStringCellValue().equals("HRMS ID")) assertEquals("@", data.getColumnStyle(cell.getColumnIndex()).getDataFormatString());
             }
             assertTrue(data.getDataValidations().isEmpty());
+            for (var cell : data.getRow(0)) {
+                assertNotNull(cell.getCellComment());
+                assertTrue(cell.getCellStyle().getFillForegroundColor() > 0);
+                if (cell.getStringCellValue().equals("Net Pay")) assertTrue(cell.getCellComment().getString().getString().contains("Reconciliation"));
+            }
             assertEquals("IT-D1", workbook.getSheet("Lookups").getRow(1).getCell(0).getStringCellValue());
         }
         Path file = directory.resolve("downloaded.xlsx");

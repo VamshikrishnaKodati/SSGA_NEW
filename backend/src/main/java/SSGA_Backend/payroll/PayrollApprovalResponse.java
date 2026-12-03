@@ -12,6 +12,7 @@ public record PayrollApprovalResponse(
         long actedBy,
         String remarks,
         OffsetDateTime actedAt,
-        String actedByName
+        String actedByName,
+        Long batchVersion
 ) {
 }

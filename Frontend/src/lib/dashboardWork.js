@@ -28,7 +28,7 @@ export function importQueue(jobs, kind, userId, ability) {
     if (kind === 'review') return ability.has('payroll.approve') && job.status === 'AWAITING_APPROVAL' && !approveBlocked(userId, identity)
     return ability.hasAny('salary.manage', 'payroll.prepare', 'employee.create')
       && job.uploadedBy === userId
-      && !['IMPORTED', 'CANCELLED'].includes(job.status)
+      && !['AWAITING_APPROVAL', 'APPROVED', 'IMPORTING', 'IMPORTED', 'CANCELLED'].includes(job.status)
   })
 }
 
@@ -37,7 +37,7 @@ export function payrollQueue(batches, kind, userId, ability) {
     if (kind === 'finalize') return ability.has('payroll.finalize') && batch.status === 'APPROVED' && batch.makerId !== userId && batch.checkerId !== userId
     if (kind === 'review') return ability.has('payroll.approve') && isAwaitingApproval(batch.status) && batch.makerId !== userId
     return ability.hasAny('payroll.prepare', 'payroll.verify', 'payroll.submit')
-      && batch.makerId === userId && batch.status !== 'FINALIZED'
+      && batch.makerId === userId && ['DRAFT', 'REJECTED', 'REOPENED'].includes(batch.status)
   })
 }
 

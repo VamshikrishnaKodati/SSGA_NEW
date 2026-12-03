@@ -113,7 +113,7 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
   const notifications = useWorkflowNotifications(user, ability, !switchingRole, onSessionExpired)
   const pendingCount = notifications.items.filter(item => item.actionable).length
   const pageProps = { user, ability, onSessionExpired, onNavigate: navigate, notifications,
-    initialJobId: routeParams.get('jobId'), initialBatchId: routeParams.get('batchId'),
+    initialOperation: routeParams.get('operation'), initialJobId: routeParams.get('jobId'), initialBatchId: routeParams.get('batchId'),
     initialPeriodId: routeParams.get('periodId'), initialDivisionId: routeParams.get('divisionId'),
   }
 

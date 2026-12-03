@@ -16,6 +16,8 @@ public record PayrollReadinessResponse(
         boolean readyToVerify,
         boolean readyToSubmit,
         boolean readyToFinalize,
-        List<String> issues
+        List<String> issues,
+        List<RowIssue> rowIssues
 ) {
+    public record RowIssue(long transactionId, String hrmsId, String name, List<String> issues) {}
 }

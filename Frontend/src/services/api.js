@@ -315,6 +315,12 @@ export const payrollApi = {
     })
   },
 
+  recalculate(id, version, reason) {
+    return request(`/payroll/batches/${id}/recalculate`, {
+      method: 'POST', body: JSON.stringify({ confirmed: true, version, reason }),
+    })
+  },
+
   verify(id) {
     return request(`/payroll/batches/${id}/verify`, { method: 'POST' })
   },

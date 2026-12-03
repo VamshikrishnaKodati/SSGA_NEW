@@ -322,6 +322,9 @@ public class ImportJobService {
                     j.id,
                     j.status,
                     j.source_type,
+                    (SELECT string_agg(DISTINCT s.confirmed_type, ', ' ORDER BY s.confirmed_type)
+                     FROM public.import_job_sheets s WHERE s.import_job_id=j.id
+                       AND s.confirmed_type NOT IN ('REFERENCE_ONLY','SKIP','COMPONENT_CATALOG_REFERENCE')) AS operation,
                     j.file_name,
                     j.total_rows,
                     j.valid_rows,
@@ -331,7 +334,7 @@ public class ImportJobService {
                     j.uploaded_by,
                     j.submitted_by,
                     j.submitted_at::text AS submitted_at,
-                    (j.rejection_reason IS NOT NULL AND j.status IN ('VALIDATED', 'DRAFT_IMPORTED')) AS returned_for_correction,
+                    (j.rejection_reason IS NOT NULL AND j.status IN ('VALIDATED', 'DRAFT_IMPORTED', 'REJECTED', 'REOPENED')) AS returned_for_correction,
                     (
                         SELECT string_agg(f.display_name, ', ' ORDER BY f.display_name)
                         FROM public.import_job_assignments a
@@ -393,7 +396,7 @@ public class ImportJobService {
                                 rs.getString("submitted_by_name"), rs.getObject("approved_by", Long.class),
                                 rs.getString("approved_by_name"), rs.getObject("last_actor_id", Long.class),
                                 rs.getString("last_actor_name"), rs.getString("last_acted_at")
-                        )
+                        ), rs.getString("operation")
                 )
         );
     }

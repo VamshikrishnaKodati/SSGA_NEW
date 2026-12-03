@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { buildDashboardAnalytics, getDashboardFilterOptions } from '../lib/dashboardAnalytics.js'
 import { isAwaitingApproval } from '../lib/approvalInbox.js'
 import { formatCompactCurrency, formatNumber, humanizeStatus } from '../lib/format.js'
-import { EmptyState, ErrorState, Icon } from '../components/ui.jsx'
+import { EmptyState, ErrorState, Icon, Kpi } from '../components/ui.jsx'
 
 const COLORS = ['#064734', '#0f8360', '#1f5c9e', '#9a6208', '#b93a34', '#74859a', '#51647c']
 const EMPTY_ROWS = []
@@ -129,6 +129,8 @@ export default function AdminDashboardAnalytics({ data, ability, onNavigate }) {
             icon="lock"
           />
         ) : (
+          <>
+          {canEmployees && <Kpi label="Employees in scope" value={Array.isArray(data.employees) ? formatNumber(analytics.employeeCount) : 'Unavailable'} foot={Array.isArray(data.employees) ? `${formatNumber(analytics.activeEmployees)} active / ${formatNumber(analytics.inactiveEmployees)} inactive` : 'Employee request failed'} icon="users" onClick={() => onNavigate('employees')} />}
           <div className="chart-grid dashboard-analytics-grid">
             {canEmployees && (
               <>
@@ -136,17 +138,7 @@ export default function AdminDashboardAnalytics({ data, ability, onNavigate }) {
                   <ChartHeading title="Employee count by Wing" note="Horizontal bar" />
                   <HorizontalBarChart data={invalidDateRange ? [] : analytics.employeesByWing} />
                 </article>
-                <article className="chart-card">
-                  <ChartHeading title="Active vs inactive employees" note="Donut · current roster" />
-                  <DonutChart
-                    title="Active vs inactive employees"
-                    value={formatNumber(analytics.employeeCount)}
-                    segments={[
-                      { label: 'Active', value: analytics.activeEmployees, color: COLORS[0] },
-                      { label: 'Inactive', value: analytics.inactiveEmployees, color: COLORS[6] },
-                    ]}
-                  />
-                </article>
+
               </>
             )}
             {canPayroll && (
@@ -154,10 +146,6 @@ export default function AdminDashboardAnalytics({ data, ability, onNavigate }) {
                 <article className="chart-card">
                   <ChartHeading title="Monthly net salary trend" note="Approved/finalized payroll only" />
                   <LineChart data={invalidDateRange ? [] : analytics.monthlyPayroll} />
-                </article>
-                <article className="chart-card">
-                  <ChartHeading title="Earnings vs deductions" note="Stacked bar · approved/finalized payroll" />
-                  <StackedBarChart data={invalidDateRange ? [] : analytics.monthlyPayroll} />
                 </article>
                 <article className="chart-card">
                   <ChartHeading title="Payroll batch status" note="Batches in scope and selected dates" />
@@ -174,7 +162,7 @@ export default function AdminDashboardAnalytics({ data, ability, onNavigate }) {
                 <article className="chart-card" aria-live="polite">
                   <ChartHeading title="Pending approvals by age" note="Age since submission" />
                   {pendingLoadFailed ? (
-                    <ErrorState title="Pending approvals could not be loaded" description="Reload the dashboard to try again." />
+                    <ErrorState title="Pending approvals could not be loaded" description="Use Retry above to refresh analytics." />
                   ) : invalidDateRange ? <ChartEmpty /> : pendingCount === 0 ? (
                     <EmptyState title="No pending approvals in this scope" description="For the selected dates and filters." action={inboxAction} icon="check" />
                   ) : datedPendingCount === 0 ? (
@@ -189,6 +177,7 @@ export default function AdminDashboardAnalytics({ data, ability, onNavigate }) {
               </>
             )}
           </div>
+          </>
         )}
       </div>
     </section>
@@ -299,47 +288,6 @@ function LineChart({ data }) {
         </g>
       ))}
     </svg>
-  )
-}
-
-function StackedBarChart({ data }) {
-  if (!data.length) return <ChartEmpty />
-  const width = 380
-  const height = 172
-  const pad = 28
-  const chartHeight = height - pad - 22
-  const max = Math.max(1, ...data.map((row) => row.gross + row.deductions))
-  const slot = (width - pad * 2) / data.length
-  const barWidth = Math.min(42, slot * 0.62)
-
-  return (
-    <>
-      <svg className="chart-svg dashboard-chart-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Monthly earnings and deductions stacked bar chart">
-        {data.map((row, index) => {
-          const x = pad + index * slot + (slot - barWidth) / 2
-          const earningsHeight = (row.gross / max) * chartHeight
-          const deductionsHeight = (row.deductions / max) * chartHeight
-          const baseline = height - pad
-          return (
-            <g key={row.label}>
-              <rect x={x} y={baseline - earningsHeight} width={barWidth} height={earningsHeight} fill={COLORS[0]} />
-              <rect x={x} y={baseline - earningsHeight - deductionsHeight} width={barWidth} height={deductionsHeight} fill={COLORS[3]} />
-              {showMonthLabel(index, data.length) && <text x={x + barWidth / 2} y={height - 5} textAnchor="middle" fontSize="12" fill="#53665d">{row.label}</text>}
-            </g>
-          )
-        })}
-      </svg>
-      <ChartLegend earningsLabel="Earnings" deductionsLabel="Deductions" />
-    </>
-  )
-}
-
-function ChartLegend({ earningsLabel, deductionsLabel }) {
-  return (
-    <ul className="dashboard-chart-legend dashboard-chart-legend-inline">
-      <li><span style={{ backgroundColor: COLORS[0] }} />{earningsLabel}</li>
-      <li><span style={{ backgroundColor: COLORS[3] }} />{deductionsLabel}</li>
-    </ul>
   )
 }
 

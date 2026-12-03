@@ -32,13 +32,17 @@ test('only organization administrators can manage shared payroll periods', () =>
   }).has('payroll.period.manage'))
 })
 
-test('approving authorities can review payroll without import access', () => {
+test('approval permissions open both payroll and import review', () => {
   const nav = navigationFor([ROLES.APPROVING_AUTHORITY, 'payroll.approve', 'payroll.finalize'])
 
   assert.ok(nav.includes('approvals'))
   assert.ok(nav.includes('payroll'))
   assert.ok(nav.includes('statements'))
-  assert.ok(!nav.includes('imports'))
+  assert.ok(nav.includes('imports'))
+})
+
+test('a finalizer title without workflow permission grants no import access', () => {
+  assert.ok(!navigationFor([ROLES.PAYROLL_FINALIZER]).includes('imports'))
 })
 
 test('finance finalizers can reach approved payroll and import queues', () => {

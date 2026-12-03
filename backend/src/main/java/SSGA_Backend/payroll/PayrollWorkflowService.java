@@ -562,14 +562,15 @@ public class PayrollWorkflowService {
         int updated = jdbcTemplate.update(
                 """
                 UPDATE public.salary_transaction_lines l
-                SET amount = ?
+                SET amount = ?, source_details = jsonb_build_object('kind','CORRECTION',
+                    'previous',l.source_details,'reason',?::text,'actor',app.current_user_id(),'changedAt',now())
                 FROM public.salary_transactions st
                 WHERE st.id = l.salary_transaction_id
                   AND st.payroll_batch_id = ?
                   AND st.id = ?
                   AND l.salary_component_id = ?
                 """,
-                request.amount(), batchId, transactionId, request.componentId()
+                request.amount(), request.reason(), batchId, transactionId, request.componentId()
         );
 
         if (updated != 1) {
@@ -602,7 +603,7 @@ public class PayrollWorkflowService {
                 """
                 SELECT a.id, a.entity_type, a.entity_id, a.from_status,
                        a.to_status, a.action, a.acted_by, a.remarks,
-                       a.acted_at, u.display_name AS acted_by_name
+                       a.acted_at, u.display_name AS acted_by_name, a.batch_version
                 FROM public.salary_approvals a
                 LEFT JOIN public.users u ON u.id = a.acted_by
                 WHERE a.entity_type = 'PAYROLL_BATCH' AND a.entity_id = ?
@@ -618,7 +619,7 @@ public class PayrollWorkflowService {
                         rs.getLong("acted_by"),
                         rs.getString("remarks"),
                         rs.getObject("acted_at", java.time.OffsetDateTime.class),
-                        rs.getString("acted_by_name")
+                        rs.getString("acted_by_name"), rs.getObject("batch_version", Long.class)
                 ),
                 batchId
         );
@@ -665,6 +666,7 @@ public class PayrollWorkflowService {
         );
 
         List<String> issues = new java.util.ArrayList<>();
+        List<PayrollReadinessResponse.RowIssue> rowIssues = new java.util.ArrayList<>();
 
         if (checks.isEmpty()) {
             issues.add("The batch has no salary transactions.");
@@ -672,9 +674,11 @@ public class PayrollWorkflowService {
 
         for (TransactionCheck check : checks) {
             String who = check.hrmsId() + " (" + check.name() + ")";
+            int issueStart = issues.size();
 
             if (check.lineCount() == 0) {
                 issues.add(who + " has no salary component lines.");
+                rowIssues.add(new PayrollReadinessResponse.RowIssue(check.id(), check.hrmsId(), check.name(), List.of(issues.getLast())));
                 continue;
             }
 
@@ -695,6 +699,9 @@ public class PayrollWorkflowService {
                     check.gross().subtract(check.deductions())) != 0) {
                 issues.add(who + " net salary is inconsistent.");
             }
+            if (issues.size() > issueStart) {
+                rowIssues.add(new PayrollReadinessResponse.RowIssue(check.id(), check.hrmsId(), check.name(), List.copyOf(issues.subList(issueStart, issues.size()))));
+            }
         }
 
         int total = checks.size();
@@ -713,7 +720,8 @@ public class PayrollWorkflowService {
                 editable && total > 0 && verified == total && issues.isEmpty(),
                 "APPROVED".equals(batch.status())
                         && total > 0 && verified == total && issues.isEmpty(),
-                List.copyOf(issues)
+                List.copyOf(issues),
+                List.copyOf(rowIssues)
         );
     }
 

@@ -5,7 +5,8 @@
 This guide explains the current SSGA workflow to client users and identifies
 the differences that still need to be resolved before the application can be
 described as fully meeting the stated role requirements. It describes the
-application behavior reviewed on 1 November 2026; it is not a payroll
+application behavior reviewed on 1 November 2026, with the first-release
+handoff, recovery, payroll summary and remaining checklist verified on 3 December 2026; it is not a payroll
 compliance certification or a substitute for the organization's approved
 payroll policy.
 
@@ -26,10 +27,23 @@ The client-confirmed interpretation used here is that an assigned payroll
 | Employee | Self | View own salary statements | `employee_ravi` |
 | Auditor | Organization or assigned scope | Read-only audit and report access | `auditor` |
 
-`payroll_finalizer` is a second **Approving Authority** account for demonstrating
-the separate-user finalization handoff. It is not a distinct role in the
-current role catalogue. The import workflow requires a different user to
-finalize an approved job.
+The SRS catalogue has nine roles. The local deployment retains an existing
+`FINANCE_FINALIZER` compatibility permission profile for current assignments;
+it is shown separately in Role management rather than counted as a tenth SRS
+role. Finalization is a permission-controlled workflow action.
+
+A read-only check of the running local database on 3 December 2026 confirmed:
+
+| Active permission profile | Review payroll | Finalize payroll |
+|---|---|---|
+| `APPROVING_AUTH` | Granted | Not granted |
+| `FINANCE_FINALIZER` (compatibility) | Not granted | Granted |
+| `SYS_ADMIN` | Granted | Granted |
+
+Those grants do not override scope, current state, maker-checker separation or
+the finalization eligibility check. No existing account assignments or role
+grants were changed by this checklist release. Use **My access** to see the
+active assignment's actual allowed actions.
 
 Demo accounts are for local or staging environments only. Their password is
 set by the operator when running `database/seed_demo_users.sql`; the login
@@ -37,7 +51,109 @@ screen never embeds or displays a password. The demo account list is shown in
 Vite development mode, or when `VITE_SHOW_DEMO_ACCOUNTS=true` is explicitly
 set for a controlled staging build. Do not run demo seeds in production.
 
+## Completed checklist release (3 December 2026)
+
+1. **Notifications:** import and payroll handoffs use the active assignment and
+   scope. Own work does not become an approval alert. Rejected work returns to
+   its maker; independent finalizers receive approved work. Use **Refresh
+   notifications**, or wait for the normal one-minute refresh. Links open the
+   relevant record; changing assignments reloads the feed.
+2. **Draft recalculation:** the original maker opens a calculated **DRAFT
+   monthly** batch, chooses **Recalculate from sources**, supplies a reason and
+   confirms replacement. Current effective salary values and component rules
+   replace draft employee rows and manual corrections. Every row must be
+   verified again. Held/transferred rows, supplementary runs, and submitted,
+   approved or finalized batches cannot be replaced. Stale versions are refused;
+   invalid source data rolls back the whole operation. Audit history retains the
+   replaced rows and the completed totals within the same transaction.
+3. **Approval versions:** new approval/rejection history records **Batch
+   version** alongside actor and time. The approved version matches the approved
+   batch snapshot. Historical decisions with no captured version show **Not
+   recorded**; the application does not invent or backfill one.
+4. **Import shortcuts:** **Employee Master > Import employees** selects employee
+   registration. **Payroll processing > Generate salary > Import monthly
+   inputs** carries the selected authorized open period and division into Map.
+   The context remains in the job URL across refresh. Review defaults before
+   saving; backend validation remains authoritative.
+5. **Pay explanations:** open an employee's **Components** drawer. It shows the
+   recorded entitlement/import ID, source row and effective dates, or the
+   configured calculation base/rate/rounding policy. Manual batch corrections
+   show their reason and previous recorded source. Older lines without source
+   metadata say so explicitly.
+6. **Role dashboards:** organization, wing and division administrators get
+   registration history, required-record attention, payroll status by division,
+   scoped imports and permitted recent statements. Report users can filter and
+   export reports and compare recent periods; employees see their published
+   statement totals/history and permitted PDF download. Auditors get scoped
+   search and safe recorded before/after status and totals. Failures do not
+   masquerade as zero counts or empty queues.
+7. **Readable permissions:** **My access** shows active role, full available
+   scope, allowed actions and finalization entitlement together. Role management
+   presents the nine SRS roles and keeps existing compatibility profiles
+   separately accessible for administrators.
+8. **Workbook and mapping:** Data remains blank with one frozen header row.
+   Headers are grouped and colored as **Required or defaultable**, **Optional
+   employee details**, **Salary components**, and **Reconciliation only**.
+   Instructions list the column ranges; header notes explain the groups.
+   Identifiers retain text formatting. WIDE hides LONG amount/code mappings;
+   LONG hides the wide component editor;
+   changing layout clears incompatible mappings while preserving identity and
+   defaults. Open-period selection uses authorized periods.
+9. **Recent Jobs:** ten rows per page, search and status filters show workbook,
+   recorded operation, status, next action and Open. Search covers the latest
+   100 accessible jobs; older jobs remain available by ID. Loading, failure with
+   Retry, and no matching results are distinct.
+10. **Charts:** active/inactive counts sit in **Employees in scope**. The redundant
+    donut and dashboard earnings/deductions graph are removed. **Reports** has
+    grouped earnings/deduction bars, exact hover values and an accessible table;
+    zero is displayed separately from unavailable data.
+
+The existing percentage rule still rounds HALF_UP to whole rupees. This
+release does not introduce new statutory rates, thresholds, caps or proration
+rules.
+
 ## Monthly data import
+
+### First-release handoff and recovery
+
+The job page shows the workflow milestones and **Last confirmed status**. Saving
+an approver leaves the job **Ready to submit**; it does not place it in the inbox.
+Choose **Submit for approval** to move it to **Awaiting approval**. **Pending with**
+shows assigned approver names, or the eligible reviewer group and scope. The
+submitted/approved details show recorded display names and timestamps.
+
+Only an independent authorized reviewer sees **Approve** and **Reject** on a
+submitted job. An approved job shows **Approved · Import pending**. A separate
+user with finalization permission chooses **Import approved data** to commit the
+workbook records. That action does not calculate or finalize monthly payroll.
+
+After a connection failure, use **Refresh status** before retrying a committing
+action. A failed refresh retains the last confirmed state. On session expiry,
+sign in and select an authorized assignment to reopen the same job URL; the
+server checks access again. Explicit sign-out clears that return location.
+
+### Payroll review and issue resolution
+
+Open **Payroll processing**, choose the period and division, and generate or open
+the batch. Its top summary shows **Period, Division, Employees, Gross salary,
+Total deductions, Net salary, and Blocking issues**. Readiness loading and
+failure show **Checking** and **Unavailable**, rather than a false zero. Use an
+affected employee's **Review** button to inspect their component detail directly.
+
+Verify the employee transactions, **Submit for approval**, and have an independent
+reviewer approve the batch. An eligible finalizer reviews the current version
+and chooses **Finalize & lock payroll**. Then choose **Generate statements**.
+Use the milestones **Payroll finalized** and **Statements issued** separately;
+describe **Payment recorded** only when an actual payment record supports it.
+
+The synthetic workbook and independent expected amounts used to verify this
+handoff are described in [Integration testing](integration-testing.md#payroll-calculation-and-workflow-proof).
+
+Screenshots from the passing synthetic run (3 December 2026):
+
+![Completed eight-record import with persisted outcome](screenshots/import-complete.png)
+
+![Payroll batch review with totals and blocking issues above employee rows](screenshots/payroll-batch-summary.png)
 
 The current import-job workflow is:
 
@@ -57,7 +173,7 @@ The current import-job workflow is:
 6. **Independent review.** An Approving Authority reviews the submitted job
    and approves it or returns it with rejection remarks. A user cannot approve
    their own uploaded or submitted job.
-7. **Finalize and load.** A different authorized user finalizes the approved
+7. **Import approved data.** A different authorized user commits the approved
    job. Salary entitlements are committed to salary values; Payroll History is
    committed to the separate historical-record store. The workflow records
    imported, skipped, and error row totals.
@@ -153,7 +269,7 @@ history commit path.
    the approval queue.
 6. **Approve or reject.** The Approving Authority reviews the submitted batch.
    Rejection requires a reason; the operator can correct and resubmit.
-7. **Finalize.** Finalization requires an approved, ready batch, an explicit
+7. **Finalize & lock payroll.** Finalization requires an approved, ready batch, an explicit
    confirmation, and separation from the maker. Finalized payroll data is
    protected against ordinary edits.
 8. **Issue statements and report.** Authorized users generate or download
@@ -197,14 +313,14 @@ organization's applicable rules and approved procedures.
 
 | Priority | Finding | Requirement impact / next action |
 |---|---|---|
-| High | `EMPLOYEE_MASTER` imports cannot be finalized. | Employee creation and update behavior still needs an approved matching/authority policy. Payroll History instead uses the separate `payroll_history_records` model and does not reuse operational payroll workflow tables. |
+| Addressed by the current import workflow | Employee-only and combined imports now commit under independent approval and finalization. | Acceptance tests cover employee-only imports without salary values, combined employee/component linking, unique fallbacks and ambiguous identifier rejection. |
 | Addressed in migration 27 (pending application and validation) | Payroll History had no safe persistence target that preserved source evidence without fabricating payroll workflow events. | `27_payroll_history_imports.sql` adds the separate history table; the import path revalidates in one transaction, preserves source evidence/status, enforces employee-scope RLS and duplicate protection, and rolls back the complete history job on failure. |
 | Addressed in migration 26 (pending application) | Live review routine did not lock a payroll batch while deciding its status, allowing concurrent stale reviews; the statement immutability trigger rejected the `ISSUED` to `SUPERSEDED` transition used by reissue and reopening. | `26_payroll_workflow_integrity_hardening.sql` locks the batch during review, conditionally changes its status before appending approval history, and allows only supersession with withdrawal metadata while keeping statement snapshots immutable. Apply the migration before deploying this workflow fix. |
 | Addressed | Payroll periods are organization-wide, but division-scoped payroll permissions could reach period lifecycle operations. Period close also checked batches before establishing the actor's RLS context. | Period creation and lifecycle changes now require `payroll.period.manage`, granted only to System and Organization Administrators; period lists are scope-filtered and close establishes the actor context before checking batches. Apply migration `25_payroll_period_scope.sql` before deploying these backend changes. |
 | Addressed | The audit page had no API to search or display server-side audit records. | A read-only audit query and filter UI now use the database's existing row-level scope policy. Sensitive old/new audit payload values are deliberately excluded from the response. |
 | Addressed | Payroll Operator has `payroll.prepare`, while the import navigation was gated only on `salary.manage`. | The import menu now follows the same preparation permissions as the import page. |
 | Addressed | The seeded Report User was organization-scoped although the role is division-scoped. | The demo seed now assigns `report_user` to `ENG-A1`. |
-| Addressed | A frontend `FINALIZER` role did not exist in the database; the finalizer demo is actually an Approving Authority. | The unused role was removed from the frontend catalogue and the demo label now describes the handoff accurately. |
+| Addressed | Finalization must follow an active permission assignment rather than a role title. | The nine SRS roles remain the catalogue; existing `FINANCE_FINALIZER` compatibility assignments remain accessible separately. The local grants are recorded above. |
 | Open for multi-organization deployments | Organization-level role scopes are global in the current schema; they are not tied to a specific `organization_id`. | This seed assumes one HMWSSB organization. Before operating multiple customer organizations in one database, bind organization-level role grants to an organization and enforce that binding in authorization. |
 
 ## Source files
@@ -219,3 +335,56 @@ organization's applicable rules and approved procedures.
 - Role navigation: `Frontend/src/lib/permissions.js`
 - Demo users: `database/seed_demo_users.sql`
 - Role and permission reference data: `database/seed_reference_data.sql`
+
+
+## Dashboard design refinement (3 December 2026)
+
+The supplied P0-P3 redesign checklist is the reference for this build.
+UI/UX Pro Max CLI 2.15.0 was installed globally and initialized with
+`uipro init --ai codex`. Its local accessibility, disclosure and dashboard
+searches informed the layout; the existing SSGA React components, forest-green
+palette, typography and icons remain. No frontend dependency was added.
+
+- **System Administrator:** Needs attention is immediately below the title and
+  active role/scope. One queue combines Import and Payroll records, with All,
+  Approvals and Finalization filters plus record-type filters. It displays
+  recorded status, period/division, maker/submitter, last actor or decision,
+  next actor, readiness and a link to the actual record. User management,
+  Role management and Audit trail are the only quick-access cards; other
+  modules remain in the sidebar.
+- **Queue states:** empty work is a compact message and zero counts. Loading,
+  source failure and per-item detail/readiness failure are distinct. A failed
+  source leaves other available work visible. Each failed payroll item can be
+  retried independently. Readiness is loaded only for the ten visible records.
+- **Shared layout:** primary task content comes first, followed by supporting
+  counts. Phones show stacked work items with labelled metadata, status and
+  an explicit action. Counts use tabular numerals; numeric table columns align
+  right; division names wrap. Keyboard focus stays visible, filters expose
+  pressed state, and mobile buttons have a 44px minimum height. Small dashboard
+  captions use the existing darker text token for readable contrast.
+- **Organization / HR:** recent registrations, then employee setup issues.
+  **Wing:** division payroll status ordered by recorded issues and oldest
+  waiting submission, followed by employee issues. No unconfigured overdue
+  threshold is invented. **Division:** current open payroll period, employee
+  issues and open imports.
+- **Operator:** My work places returned records before blocked/preparation work,
+  then ready-to-submit records. **Approving Authority:** Approval inbox filters
+  Import and Payroll. **Finalizer:** only authorized independent approved work
+  appears, with distinct import/payroll finalization record links.
+- **Report User:** report selector, permitted period filters and results.
+  **Employee:** latest issued statement, period, gross/deductions/net and PDF
+  download before supporting counts. **Auditor:** existing searchable audit
+  events before summary counts.
+- **Analytics:** detailed charts moved from role dashboards into
+  **Reports > Analytics**. The existing scoped chart/filter components are
+  reused. Access to roster and payroll data still requires their respective
+  active permissions; failed sources show Retry rather than fabricated zeros.
+
+Role or scope changes remount the dashboard and clear filters, stale counts
+and work items. Every queue action opens the existing server-authorized
+workflow; the redesign adds no direct approve/finalize operation and changes
+no role grants, maker-checker rule, payroll calculation or statement snapshot.
+
+See [integration testing](integration-testing.md) for the final regression and
+real database evidence. The earlier import-scope migration/backfill deployment
+requirements remain unchanged.

@@ -117,9 +117,26 @@ The upload page and operation-template Instructions share the contract's prepara
 
 ## Payroll calculation and workflow proof
 
+First-release evidence: **3 December 2026**, disposable database
+`ssga_it_d2d4f2066920`, **2/2 passed**. Live backend sessions and psql identity
+matched before the committing test. The database was removed afterward. Saved
+evidence is under `.integration.local/ssga_it_d2d4f2066920/payroll-proof/`, including
+the eight-row import outcome, both employees' PDFs, API/database reconciliation
+and `run-result.json`. This is synthetic workflow evidence, not payroll-policy
+certification.
+
+The accompanying first-release regression run passed **123 backend unit tests**,
+**67 frontend unit tests**, **20 mocked browser checks**, **5 real integration
+tests**, **11 acceptance tests**, and the original **ssga-import** test. Lint and
+the production frontend build passed. The original wide workbook committed
+**10** salary values; the separate two-employee LONG proof committed **8**.
+The broader run used `ssga_it_f5d327ec835a`, verified the same live JDBC/psql
+identity and removed its database afterward. These test counts do not imply the
+remaining checklist items or statutory payroll rules have been certified.
+
 Run `python scripts/run-acceptance.py --payroll-only`. This uses the same fresh bootstrap, synthetic accounts, live JDBC/psql identity check and cleanup as acceptance mode. It packages the backend without repeating backend unit tests and runs `Frontend/acceptance/payroll-proof.spec.js` against the real UI/API/PostgreSQL. The normal acceptance command excludes this separate fixture-dependent suite. No existing application database is used or modified.
 
-`database/integration/payroll-proof.sql` supplies EMP-001 and EMP-002 in division 1, fixed components and an open October 2026 period. Expected employee gross/deduction/net amounts are 45000.00/3000.00/42000.00 and 27500.75/1750.50/25750.25. Expected batch gross/deduction/net amounts are **72500.75/4750.50/67750.25**. Independent integer-paise arithmetic checks every component and employee, not just the batch total. An out-of-division employee and future-effective salary value must be excluded.
+`database/integration/payroll-proof.sql` supplies EMP-001 and EMP-002 in division 1, fixed component definitions and an open October 2026 period. The eight baseline salary values come from the real upload, mapping, validation, independent approval and commit of `Frontend/tests/fixtures/payroll-proof.xlsx` with `payroll-proof-mapping.json`; they are not SQL-seeded. The workbook has eight LONG rows (two employees × four components). Its effective dates avoid overlap with deliberately seeded future revisions. The test reconciles all eight committed values before generating payroll. Expected employee gross/deduction/net amounts are 45000.00/3000.00/42000.00 and 27500.75/1750.50/25750.25. Expected batch gross/deduction/net amounts are **72500.75/4750.50/67750.25**. Independent integer-paise arithmetic checks every component and employee, not just the batch total. An out-of-division employee and future-effective salary value must be excluded.
 
 The runner prints the evidence directory under `.integration.local/ssga_it_<12 hex>/payroll-proof/`. Keep that directory when sharing results: the synthetic database is removed after the run. Evidence includes expected amounts, baseline batch ID, API/database snapshots and UI screenshots at draft/submitted/rejected/approved/finalized handoffs, component drawers, decision history, audit actors/timestamps, rollback proof, released employee PDFs and extracted PDF text, effective-date results, percentage-policy results, and machine-readable Playwright/run results. A successful run verifies one finalization event, no duplicate components/statements, each employee's denied access to the other statement, and unchanged October PDF bytes after a November source revision.
 
@@ -129,22 +146,291 @@ The runner prints the evidence directory under `.integration.local/ssga_it_<12 h
 | CAL-02, CAL-03 | A synthetic 10% BASIC_PAY rule produces 4000.00 from 40000.00. The current engine rounds percentage components HALF_UP to **whole rupees**, so 1000.05 × 10% becomes **100.00**, verified in API, stored line and PDF. This is not a two-decimal percentage-rounding policy. |
 | CAL-04, CAL-07 | October uses effective basic 40000.00; November uses 43000.00. Other-division/future values are excluded and released October PDF hashes stay unchanged after a later source revision. |
 | CAL-05 | A missing percentage base and deductions exceeding earnings return 409 naming the employee and reason; the transaction rolls back. Missing optional FIXED amounts become zero under the current policy. No required-FIXED-component setting is configured by this fixture. |
-| CAL-06 | Partial: repeated component corrections preserve amounts and eight line records; duplicate monthly generation returns 409. **Full source-data draft recalculation is not implemented**, so that acceptance condition remains unproven. |
+| CAL-06 | Full source-data recalculation is verified for the maker's calculated DRAFT monthly batch. A changed allowance reaches UI/API totals; stale and concurrent requests allow one replacement; invalid sources roll back row IDs/version and amounts; repeated stable sources retain exactly eight lines. Confirmation and a reason are required. Other states and protected held/transferred rows are refused. |
 | CAL-08 | Not applicable to this fixture: there are no configured threshold/cap rules. SLAB components require explicit imported amounts; this suite does not invent a rule engine. |
 | WF-01–04 | Draft and verification gates, submission/inbox visibility, denial of self-approval after role switching and outside-division approval, rejection reason visible to maker, correction/reverification/resubmission, retained history. |
-| WF-05 | Reviewer identity/time and Approved UI state are verified; an observed approved batch version is attached. **The decision row itself does not persist that version**, leaving the version-history acceptance condition incomplete. |
+| WF-05 | Reviewer identity/time, Approved UI state, and the exact approved batch version agree in the API and `salary_approvals.batch_version`. New decisions capture the version transactionally; historical null versions remain explicitly unrecorded. |
 | WF-06–08 | Concurrent finalization returns one 200 and one 409. A real blocked audit write is cancelled before commit: refresh shows Approved, no successful finalization or statements remain, and retry succeeds once. Finalized correction is denied. Both employees download their own PDFs and are denied the other's details/download. |
 
 The payroll proof found and fixed a UI gap: the maker's approval-history action disappeared after rejection. It now remains available for rejected, approved, finalized and reopened batches. The failure test cancels one isolated pre-commit transaction; it does not simulate every infrastructure crash or validate statutory payroll policy.
 
 ## Priority role dashboards
 
-The first dashboard build covers System Administrator, Salary / Payroll Operator and Approving Authority. Administrators get timestamped health, active/inactive account totals, available-role count, recent user/role access changes and administration shortcuts above analytics. Operators get their own import and payroll work queues; reviewers get separate import and payroll queues. Approved finalization queues depend on the active assignment's `payroll.finalize` permission and exclude the maker and recorded approver. They open the existing workflow, which remains authoritative for eligibility and writes.
+The first dashboard build covers System Administrator, Salary / Payroll Operator and Approving Authority. Administrators get a unified Needs attention queue, three administration shortcuts, timestamped health, account totals and recent access changes. Operators get My work; reviewers get Approval inbox. Both use the shared Import/Payroll filters. Approval and finalization filters follow active permissions. Finalization items depend on the active assignment's `payroll.finalize` permission and exclude the maker and recorded approver. They open the existing workflow, which remains authoritative for eligibility and writes.
 
-All nine SRS dashboards show the configured active role/scope and a permitted primary action. Parent wing names are added to dashboard context from the authorized division response when the assignment only supplies a division. Changing assignment remounts the open page, clears unsaved page state and reloads scoped data even when the two assignments have identical permissions. Legacy `FINANCE_FINALIZER` accounts use a generic workflow dashboard; their title grants no finalization access. The more detailed widgets requested for the other six roles remain a later build.
+All nine SRS dashboards show the configured active role/scope and a permitted primary action. Parent wing names are added to dashboard context from the authorized division response when the assignment only supplies a division. Changing assignment remounts the open page, clears unsaved page state and reloads scoped data even when the two assignments have identical permissions. Legacy `FINANCE_FINALIZER` accounts use a generic workflow dashboard; their title grants no finalization access. The other six SRS dashboards now include their scoped administration, report, published-statement or audit widgets; existing report/audit components are reused.
 
-Dashboard queues distinguish loading, empty and failure with Retry, expose refresh controls and show up to ten matching records. Import lists retain the existing server limit of 100 recent jobs. Import summaries now include an additive `workflow` context with period, recorded upload scope, permitted actor names and latest visible workflow event. The query uses the current RLS identity and tolerates databases without upload-scope columns; unknown scope is not invented. No schema migration is required. Payroll currently supplies maker/reviewer identity rather than a separate persisted submitter, so the dashboard labels the maker as "Raised by" and marks missing submission identity explicitly.
+The unified dashboard work queue distinguishes loading, compact empty counts, source failure and per-item readiness failure with Retry. Other records remain visible when one readiness request fails. It exposes refresh controls and paginates ten matching records per page. Import lists retain the existing server limit of 100 recent jobs. Import summaries now include an additive `workflow` context with period, recorded upload scope, permitted actor names and latest visible workflow event. The query uses the current RLS identity and tolerates databases without upload-scope columns; unknown scope is not invented. No schema migration is required. Payroll summaries resolve the recorded submitter from the latest scoped PAYROLL_SUBMIT audit event. The checker sees that actor separately from the maker; older records without an accessible submission event explicitly show an unrecorded submitter.
 
 Direct links use `#/imports?jobId=<id>` and `#/payroll?batchId=<id>&periodId=<id>&divisionId=<id>`. Payroll links verify the requested period/division are returned within scope before opening details. Recent validated imports reopen at Review with recorded validation totals, without re-analysis or mapping writes. Earlier mapping steps stay locked because this build has no saved-mapping read endpoint; changing the workbook requires a new import. Unknown sheet/temporary-ID counts display a dash rather than zero.
 
 Run `npx playwright test dashboard-work.spec.js dashboard-analytics.spec.js --workers=1` from Frontend for mocked role, scope-switch, permission, keyboard/mobile, queue-state and direct-link checks. The acceptance runner also exercises the real maker/checker/finalizer handoff, query metadata, unchanged validation version on resume, direct finalizer link, and outside-division list denial on a fresh database. Backend and frontend should be updated together so finalization queues receive the new import identity context.
+
+## Remaining-checklist implementation and deployment
+
+Migration `database/59_payroll_review_version_and_sources.sql` is additive: it
+adds nullable approval-version and frozen salary-source metadata, plus the
+restricted `app.reset_draft_payroll` routine. It does not rewrite historical
+approvals or salary values. The application role retains no broad DELETE grant
+on salary transactions. Reset validates maker, active preparation permission,
+division/period scope, open period, DRAFT monthly state, reviewed version, reason
+and protected rows; reset and completed recalculation audits share the caller's
+transaction. A failed calculation rolls everything back.
+
+Deploy backend/frontend with migration 59. On an existing database with the
+previous application schema, apply only that migration with an authorized
+schema owner; do not run the clean-bootstrap manifest or integration fixtures.
+Keep an appropriate schema backup. Existing account assignments and role
+permission grants are unchanged. Older salary lines/approval decisions without
+new metadata remain readable and are marked as unrecorded.
+
+`Frontend/acceptance/z-checklist.spec.js` exercises real import/payroll
+notifications, assignment switching, returned work and independent finalization
+links; authorized contextual monthly defaults and refresh; and scoped audit
+summaries with private source fields excluded. Mocked dashboard browser checks
+cover all nine role entry points, the six expanded dashboards, reports, job
+pagination/search/status filters, catalog compatibility, and active-assignment
+permission presentation. Payroll recalculation and decision-version evidence
+are part of `Frontend/acceptance/payroll-proof.spec.js`.
+
+
+### Completed checklist verification - 3 December 2026
+
+All ten items in the workflow guide's **Completed checklist release** are
+implemented. Final verification passed:
+
+| Check | Result |
+| --- | --- |
+| Backend unit tests | 127 passed; no failures, errors or skipped tests |
+| Frontend unit tests | 72 passed |
+| Frontend lint and production build | Passed; existing large-bundle warning remains |
+| Mocked dashboard/analytics browser tests | 27 passed |
+| Real integration tests | 5 passed |
+| Real acceptance tests, including checklist scenarios | 14 passed |
+| Original `ssga-import.spec.cjs` | Passed; committed exactly 10 salary values |
+| Separate payroll import-to-PDF proof | 2 passed; imported exactly 8 source values |
+| Final LONG/WIDE editor visibility and contextual defaults regression | 3 checklist tests passed |
+
+The full integration/acceptance/import run used `ssga_it_a0419f21e656`.
+The separate expanded payroll proof used `ssga_it_63d5be8063e7`; evidence is
+retained in `.integration.local/ssga_it_63d5be8063e7/payroll-proof/`, including
+`run-result.json`, recalculation/concurrency/rollback evidence, recorded
+approval versions and employee PDFs. The final mapping regression used
+`ssga_it_4aa31b792726`. Every committing run verified actual live backend JDBC
+sessions and psql against the same disposable database. All these databases
+were removed afterward. No committing browser test used `ssga_new_db`.
+
+Migration 59 was then applied to the local development `ssga_new_db` after a
+schema-only backup at `.integration.local/dev-schema-before-59.sql`. Approval
+records (24), salary values (575), payroll transactions (41) and role assignments
+(34) were unchanged by the migration. `ssga_app` has EXECUTE on the scoped reset
+routine and still lacks DELETE on salary transactions. The deployment record
+is `.integration.local/dev-migration-59-result.json`. The updated backend
+returned HTTP 200 on `http://127.0.0.1:8081/api/health`; its JDBC sessions use
+`ssga_new_db` as `ssga_app`. The frontend returned HTTP 200 on
+`http://127.0.0.1:5173`.
+
+Older import-scope migrations 55-57 remain a separate existing-database
+migration/backfill concern described above; they were not silently applied as
+part of this additive rollout. Historical source/version metadata is not
+backfilled. This verification does not certify statutory payroll policy or
+replace a full production security/accessibility audit.
+
+[Real synthetic reviewer notification handoff](screenshots/reviewer-notifications.png)
+
+
+## Dashboard redesign verification - 3 December 2026
+
+UI/UX Pro Max CLI **2.15.0** was installed and initialized for Codex. The user
+supplied the P0-P3 redesign checklist as the design reference. The first
+Administrator layout passed desktop/mobile, keyboard and state checks before
+its shared patterns were adopted across the nine SRS roles and the
+permission-gated Finalizer view. Detailed analytics now live in
+**Reports > Analytics**.
+
+| Priority | Implemented and checked |
+| --- | --- |
+| P0 | One combined queue with workflow and record-type filters; compact empty counts; recorded status, period/division, actor, next actor and actual record links; only three admin quick links. Batch #37 and its named checker/finalization action are above the desktop fold in the browser fixture. A synthetic System Administrator also opens real approved import/payroll records using actual backend permissions. |
+| P1 | Existing green tokens/components, consistent panel headings and spacing, readable small captions, tabular numeric values and right-aligned numeric table columns, wrapped division names, stacked phone work items, pressed filter state, visible keyboard focus and 44px mobile button heights. Computed contrast assertions cover dashboard captions, metadata, status text and controls in the representative Administrator fixture. |
+| P2 | Every view has its requested task-first section. Wing status prioritizes recorded issues, then oldest waiting submissions; no unconfigured overdue deadline is inferred. Returned operator work precedes blocked/preparation work and ready-to-submit records. Reports, own issued statements and audit search reuse existing components. |
+| P3 | Desktop/mobile screenshots for all ten views, role and scope changes clearing stale work/counts, keyboard shortcut/record links, loading/empty/source-failure/per-item-failure/full-failure and Retry, plus real maker/checker/finalizer/private employee PDF regression. |
+
+Final checks passed: **127 backend unit tests**, **72 frontend unit tests**,
+**34 mocked dashboard/analytics browser tests**, lint and production build.
+Three focused checks reverified the final caption/heading styles, computed
+contrast, all ten responsive views and the batch #37 record action. The build
+retains its existing large-chunk warning; this change adds no runtime package.
+
+The final full run used `ssga_it_8b27a862cad9`: **5 integration tests**, **15
+acceptance tests** (including the real System Administrator queue), and the
+original `ssga-import` test all passed. The latter committed exactly **10**
+salary values. Separate expanded payroll proof `ssga_it_1e41bf710971` passed
+**2/2**, including source import, independent workflow handoffs, recalculation,
+concurrency/rollback protection and private frozen employee PDFs. Its evidence
+remains in `.integration.local/ssga_it_1e41bf710971/payroll-proof/`.
+
+Each committing run verified actual JDBC sessions and psql against the same
+disposable database and removed that database afterward. The local development
+database's accounts, grants and payroll records were not used as test data.
+A final health check returned HTTP 200 for backend port 8081 and frontend
+port 5173. Existing production migration/backfill requirements are unchanged.
+
+Screenshots: [real synthetic Administrator queue](screenshots/dashboard-admin-real.png)
+and [375px stacked Administrator work items](screenshots/dashboard-admin-mobile.png).
+These automated checks do not replace a full assistive-technology audit or
+payroll-policy certification.
+
+
+### P0 batch #37 acceptance follow-up
+
+The running dashboard queue now uses the exact payroll handoff label
+**Approved · Finalization pending**. A read-only check of the local
+`ssga_new_db` confirmed that payroll batch **37** exists with status
+**APPROVED**; no live batch or permission assignment was modified.
+
+The dashboard browser suite passed **35/35** checks, including the batch #37
+record link, its finalization action above the desktop fold, stacked phone
+metadata, and independent readiness-failure Retry at **1440px and 375px**.
+Other import/payroll records remain visible while that row fails. The focused
+navigation assertion also checks that opening #37 renders the actual batch
+heading, Approved context and finalization confirmation action, not just a changed URL. These UI failure
+scenarios use synthetic browser fixtures; real System Administrator backend
+permission evidence remains recorded in the preceding full acceptance run.
+Lint and production build passed; the existing bundle-size warning remains.
+The nine other dashboard views retain the same verified shared styles.
+
+
+## Role handoff and Vercel staging preparation
+
+The Operator, Approving Authority and Finalizer now use distinct task views.
+Operator My work contains editable DRAFT/REJECTED/REOPENED batches, with
+recorded rejection remarks, blocking readiness issues and verified ready-to-
+submit state. Submitted/approved records leave the actionable maker queue;
+the separate submitted count remains available. Approval Inbox links directly
+to `#/approvals?batchId=<id>` and opens the existing review drawer only after
+checking the requested ID against the authorized batch list. Import review
+continues to open the actual import record.
+
+Ready for finalization displays recorded approver/time and readiness. The
+Finalizer's **Import approved data** and **Finalize & lock payroll** row actions
+open the corresponding existing workflow; they do not commit from the queue.
+Finalization still requires the existing version/eligibility/confirmation and
+independent actor checks. Historical missing approval times are explicitly
+unrecorded. Individual metadata failures remain retryable without hiding other
+records. Employee starts with the latest issued statement and **Download PDF**.
+The remaining administration/report/audit views retain their scoped first
+sections and shared responsive patterns.
+
+`Frontend/acceptance/zz-role-dashboards.spec.js` uses one synthetic batch across
+Operator submission, Checker rejection/approval and Finalizer confirmation,
+checks the exact ID at each handoff, checks that previous actionable queues
+clear after refresh, denies an out-of-scope user, then downloads the issued
+statement from the Employee dashboard. It uses the same disposable database
+and live JDBC/psql identity guard as the existing acceptance runner.
+
+### Vercel project
+
+A separate **ssga-web** project was created and linked under the authenticated
+Vercel account. The existing Journey Plan project was not changed. No SSGA
+production deployment or public domain is claimed yet. `.vercel/project.json`
+and the CLI-created `.env.local` are Git-ignored. `.vercelignore` restricts
+uploads to frontend source/build inputs plus the shared import-contract JSON;
+backend application code, test fixtures, database data and local secrets are
+excluded.
+
+**External deployment prerequisites still missing:** an owner-approved staging
+hosting account/VM, managed PostgreSQL staging instance and app-role access,
+credential/secret locations, and the real public HTTPS backend URL. Do not
+forward Vercel requests to localhost or expose the development database. Use
+synthetic payroll data in staging. The backend requires persistent import and
+statement storage, a supported Java runtime, secure session cookies behind its
+trusted HTTPS proxy, and a compatible reviewed database schema.
+
+Once the owner provisions staging:
+
+1. Deploy the Spring Boot backend to the dedicated staging host, with PostgreSQL
+   restricted to that backend, port 8081 internal and HTTPS exposed through the
+   trusted proxy. Supply `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`
+   and `SPRING_DATASOURCE_PASSWORD` from the host's secret store; do not copy
+   local development data or commit connection strings.
+2. Verify the real backend HTTPS health endpoint. Copy
+   `vercel.staging.example.json` to `vercel.json` at the repository root and
+   replace `REPLACE_WITH_STAGING_BACKEND` with the confirmed HTTPS origin.
+   Vercel builds from the repository root because frontend mapping imports the
+   backend's shared JSON contract. Keep relative `/api/...` paths; the rewrite
+   forwards `/api/:path*` to that origin's `/api/:path*` with private/no-store
+   caching. This follows [Vercel's external rewrite configuration](https://vercel.com/docs/routing/rewrites).
+3. Create a Vercel preview for the linked **ssga-web** project, verify the API
+   proxy and session test, then deploy to production using Vercel CLI after
+   the checks pass. Use `ssga-web.vercel.app` only if Vercel assigns it.
+4. Inject `SSGA_STAGING_BASE_URL`, `SSGA_STAGING_USER` and
+   `SSGA_STAGING_PASSWORD` locally from the approved secret store, then run
+   `npx playwright test --config playwright.staging.config.js` in Frontend.
+   This uses the actual sign-in page, verifies `/api/auth/me`, reloads the
+   browser page and confirms the same session/user remains authenticated.
+   Its preflight reports every missing input at once. It has not been run
+   against Vercel because the backend URL and staging credentials do not exist
+   yet. Never share the deployment as working before this test passes.
+
+
+### Role-dashboard final verification (3 December 2026)
+
+The full guarded regression completed against disposable database
+`ssga_it_1c80306f7d2b`: **5 integration tests**, **16 acceptance tests** and the
+original import test all passed. The original import committed exactly ten
+salary values; the database was removed afterward. The backend's unchanged
+unit suite passed **127 tests** in the preceding package run. Frontend unit
+checks passed **73 tests**, and the dashboard/analytics browser suite passed
+**39 checks**. A focused follow-up checks that a finalization-only assignment
+uses Finalizer actions based on its permissions, irrespective of its title.
+Lint and production build passed with the existing large-chunk warning.
+
+The real dashboard handoff used payroll batch **4** in that synthetic database.
+Evidence is `.integration.local/role-dashboard-evidence/handoff.json`, with the
+same batch ID, recorded checker and approval time, one successful finalization,
+previous actionable queues cleared after reload, out-of-scope denial and the
+Employee PDF download. The adjacent screenshots show Operator ready/returned,
+Checker inbox, Finalizer ready and Employee latest-statement views. Local
+application accounts, role grants and payroll records were not modified.
+
+Staging session-test preflight was checked without a network login: it reports
+all missing variables, refuses HTTP and accepts HTTPS test discovery. The
+actual Vercel sign-in/session-reload test remains **not run**, since the
+owner-approved staging host, managed PostgreSQL, access/secret locations and
+public backend HTTPS URL are still unprovisioned. The template is deliberately
+inactive: `vercel.json` has not been created with a placeholder destination,
+and the new Vercel project has not been published as a working application.
+Leave demo-login controls disabled for hosted deployments and supply smoke-
+test credentials only to the test process through the approved secret store.
+
+
+### Recorded submitter follow-up
+
+Payroll summary/detail responses now include nullable `submittedBy` and
+`submittedByName`, resolved from the latest **PAYROLL_SUBMIT** audit event
+inside the existing scoped database identity. This is an additive API change;
+no schema migration or permission grant is added. The Checker displays that
+recorded actor, rather than assuming the maker submitted the batch. A second
+real acceptance case creates another authorized preparer, submits the original
+maker's batch as that user and verifies both distinct identities in the API
+and Checker dashboard.
+
+Final guarded run: **5 integration + 17 acceptance + original import test
+passed** on `ssga_it_2776e57b0e7c`; its live JDBC/psql identity matched and the
+database was removed afterward. The unchanged original import committed ten
+salary values. Backend unit tests passed **127** checks; frontend unit tests
+passed **73**. The **39-case** browser suite and focused permission/actor/
+Finalizer checks passed. Production frontend build and lint passed, retaining
+the existing bundle-size warning. The local backend was restarted from the
+updated JAR and its health endpoint returned HTTP 200. Existing local sessions
+may need sign-in again after that restart.
+
+The latest same-batch evidence and screenshots are retained under
+`.integration.local/role-dashboard-evidence/`. Repository copies are
+[Operator ready](screenshots/dashboard-operator-ready.png),
+[Operator returned](screenshots/dashboard-operator-returned.png),
+[Checker inbox](screenshots/dashboard-checker-inbox.png),
+[Finalizer ready](screenshots/dashboard-finalizer-ready.png) and
+[Employee latest statement](screenshots/dashboard-employee-latest.png).
+The separate Vercel **ssga-web** project remains prepared, **not deployed**;
+its actual public-session/reload test is still blocked on staging provision.

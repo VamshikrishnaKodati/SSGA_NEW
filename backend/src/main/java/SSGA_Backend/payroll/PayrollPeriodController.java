@@ -31,7 +31,8 @@ public class PayrollPeriodController {
             + "or hasAuthority('payroll.submit') "
             + "or hasAuthority('payroll.approve') "
             + "or hasAuthority('payroll.finalize') "
-            + "or hasAuthority('payroll.reopen')"
+            + "or hasAuthority('payroll.reopen') "
+            + "or hasAuthority('report.view')"
     )
     public ResponseEntity<List<PayrollPeriodResponse>> list() {
         return ResponseEntity.ok(payrollPeriodService.list());

@@ -17,15 +17,7 @@ UPDATE salary_components SET component_code='ALLOWANCE',component_name='Allowanc
 INSERT INTO salary_components(id,component_code,component_name,category,calculation_type,display_order)
  VALUES(4,'DEDUCTION_B','Deduction B','DEDUCTION','FIXED',4);
 INSERT INTO employee_salary_values(employee_id,salary_component_id,amount,effective_from,effective_to,source)
- VALUES(1,1,40000,'2026-01-01','2026-10-31','MANUAL'),
-       (1,1,43000,'2026-11-01',NULL,'MANUAL'),
-       (1,3,5000,'2026-01-01',NULL,'MANUAL'),
-       (1,2,2000,'2026-01-01',NULL,'MANUAL'),
-       (1,4,1000,'2026-01-01',NULL,'MANUAL'),
-       (2,1,25000.50,'2026-01-01',NULL,'MANUAL'),
-       (2,3,2500.25,'2026-01-01',NULL,'MANUAL'),
-       (2,2,1250.40,'2026-01-01',NULL,'MANUAL'),
-       (2,4,500.10,'2026-01-01',NULL,'MANUAL'),
+ VALUES(1,1,43000,'2026-11-01',NULL,'MANUAL'),
        (3,1,999999,'2026-01-01',NULL,'MANUAL'),
        (1,3,999999,'2027-01-01',NULL,'MANUAL');
 INSERT INTO payroll_periods(id,organization_id,period_year,period_month,period_start,period_end)

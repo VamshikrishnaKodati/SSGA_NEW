@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
-import { employeeApi, periodApi, reportApi, saveBlob } from '../services/api.js'
+import { employeeApi, periodApi, reportApi, payrollApi, divisionApi, saveBlob } from '../services/api.js'
+import AdminDashboardAnalytics from './AdminDashboardAnalytics.jsx'
 import { useLoader } from '../lib/useLoader.js'
 import { formatAmount, formatCompactCurrency, formatNumber, friendlyError } from '../lib/format.js'
 import {
   Alert,
   DataTable,
+  ErrorState,
   Icon,
   LoadingState,
   PageHeader,
@@ -19,6 +21,7 @@ const TABS = [
   { id: 'organization', label: 'Organization-wide' },
   { id: 'employee', label: 'Employee-wise' },
   { id: 'salary', label: 'Salary history' },
+  { id: 'monthly', label: 'Monthly comparisons' },
 ]
 
 const STATUS_OPTIONS = [
@@ -28,13 +31,13 @@ const STATUS_OPTIONS = [
   { value: 'FINALIZED', label: 'Finalized' },
 ]
 
-export default function Reports({ ability, onSessionExpired }) {
+export default function Reports({ ability, onSessionExpired, onNavigate, compact = false }) {
   const [tab, setTab] = useState('division')
   const [periodFilter, setPeriodFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [error, setError] = useState('')
 
-  const canFilterPeriod = ability.hasAny('payroll.view', 'payroll.prepare')
+  const canFilterPeriod = ability.hasAny('payroll.view', 'payroll.prepare', 'report.view')
   const canExport = ability.has('export.download')
 
   const periods = useLoader(() => periodApi.list(), [], { enabled: canFilterPeriod })
@@ -43,15 +46,15 @@ export default function Reports({ ability, onSessionExpired }) {
 
   return (
     <>
-      <PageHeader
+      {!compact && <PageHeader
         title="Reports"
         subtitle="Payroll and salary reporting across your organizational scope"
         breadcrumbs={['Insights', 'Reports']}
-      />
+      />}
 
       <section className="panel">
         <div className="tabs">
-          {TABS.map((entry) => (
+          {[...TABS, ...(!compact ? [{ id: 'analytics', label: 'Analytics' }] : [])].map((entry) => (
             <button key={entry.id} type="button" className={`tab${tab === entry.id ? ' active' : ''}`} onClick={() => setTab(entry.id)}>
               {entry.label}
             </button>
@@ -80,8 +83,9 @@ export default function Reports({ ability, onSessionExpired }) {
         <div className="panel-body">
           {error && <Alert kind="error">{error}</Alert>}
 
+          {tab === 'analytics' && <AnalyticsReport {...{ ability, onSessionExpired, onNavigate }} />}
           {tab === 'division' && (
-            <DivisionReport periodFilter={periodFilter} canExport={canExport} onError={setError} />
+            <DivisionReport periodFilter={periodFilter} showComparison={!compact} canExport={canExport} onError={setError} />
           )}
           {tab === 'wing' && (
             <WingReport periodFilter={periodFilter} canExport={canExport} onError={setError} />
@@ -93,35 +97,54 @@ export default function Reports({ ability, onSessionExpired }) {
             <EmployeeReport ability={ability} onSessionExpired={onSessionExpired} onError={setError} />
           )}
           {tab === 'salary' && <SalaryHistoryReport />}
+          {tab === 'monthly' && <MonthlyReport periods={periods.data || []} periodsError={periods.error} canExport={canExport} onError={setError} />}
         </div>
       </section>
     </>
   )
 }
 
-function TotalsFooter({ rows }) {
-  const totals = rows.reduce(
-    (accumulator, row) => ({
-      employees: accumulator.employees + Number(row.employeeCount || 0),
-      gross: accumulator.gross + Number(row.gross || 0),
-      deductions: accumulator.deductions + Number(row.deductions || 0),
-      net: accumulator.net + Number(row.net || 0),
-    }),
-    { employees: 0, gross: 0, deductions: 0, net: 0 },
-  )
-
-  return (
-    <tr>
-      <td colSpan={2}><strong>Total</strong></td>
-      <td className="num">{formatNumber(totals.employees)}</td>
-      <td className="num">{formatAmount(totals.gross)}</td>
-      <td className="num">{formatAmount(totals.deductions)}</td>
-      <td className="num">{formatAmount(totals.net)}</td>
-    </tr>
-  )
+function AnalyticsReport({ ability, onSessionExpired, onNavigate }) {
+  const resource = useLoader(async () => {
+    const payrollRead = ability.hasAny('payroll.view', 'payroll.prepare', 'payroll.verify', 'payroll.submit', 'payroll.approve', 'payroll.finalize', 'payroll.reopen')
+    const requests = [
+      ['employees', ability.has('employee.view'), () => employeeApi.list()],
+      ['divisions', payrollRead || ability.has('division.view'), () => divisionApi.myScope()],
+      ['batches', payrollRead, () => payrollApi.listBatches()],
+      ['periods', payrollRead, () => periodApi.list()],
+    ].filter(([, enabled]) => enabled)
+    const results = await Promise.allSettled(requests.map(([, , load]) => load()))
+    const data = { loadErrors: {} }
+    results.forEach((result, index) => {
+      const key = requests[index][0]
+      if (result.status === 'fulfilled') data[key] = result.value
+      else {
+        if (result.reason?.status === 401) onSessionExpired?.()
+        data.loadErrors[key] = friendlyError(result.reason)
+      }
+    })
+    return data
+  }, [ability.authorities])
+  if (resource.loading) return <LoadingState rows={4} />
+  if (resource.error) return <ErrorState description={resource.error} onRetry={resource.reload} />
+  return <>
+    {Object.keys(resource.data.loadErrors).length > 0 && <ErrorState title="Some analytics could not be loaded" description="Unavailable data is excluded from the charts. Retry to refresh your scoped data." onRetry={resource.reload} />}
+    <AdminDashboardAnalytics data={resource.data} ability={ability} onNavigate={onNavigate} />
+  </>
 }
 
-function DivisionReport({ periodFilter, canExport, onError }) {
+function TotalsFooter({ rows }) {
+  const labels = { employeeCount: 'Employees', gross: 'Gross', deductions: 'Deductions', net: 'Net' }
+  const totals = Object.fromEntries(Object.keys(labels).map(key => [key,
+    rows.every(row => row[key] != null && Number.isFinite(Number(row[key])))
+      ? rows.reduce((sum, row) => sum + Math.round(Number(row[key]) * 100), 0) / 100 : null,
+  ]))
+  return <div className="totals-row" aria-label="Report totals">{Object.entries(labels).map(([key, label]) => <div key={key}>
+    <span>{label}</span><strong>{totals[key] == null ? 'Unavailable' : key === 'employeeCount' ? formatNumber(totals[key]) : formatAmount(totals[key])}</strong>
+  </div>)}</div>
+}
+
+function DivisionReport({ periodFilter, canExport, onError, showComparison = true }) {
   const summary = useLoader(() => reportApi.divisionSummary(periodFilter || undefined), [periodFilter])
   const [exporting, setExporting] = useState(false)
 
@@ -156,6 +179,7 @@ function DivisionReport({ periodFilter, canExport, onError }) {
         )}
       </div>
 
+      {showComparison && <EarningsComparison rows={summary.data || []} />}
       <DataTable
         columns={[
           { key: 'wingName', label: 'Wing', render: (row) => row.wingName || '—' },
@@ -419,4 +443,42 @@ function SalaryHistoryReport() {
       description="Revision history is not available in this console. Per-period salary figures remain available under the Employee-wise report."
     />
   )
+}
+
+function EarningsComparison({ rows }) {
+  const maximum = Math.max(1, ...rows.flatMap(row => [Number(row.gross) || 0, Number(row.deductions) || 0]))
+  if (!rows.length) return null
+  return <section aria-label="Earnings vs deductions" className="section-gap">
+    <h3>Earnings vs deductions</h3><p>Finalized payroll. Exact values are in the table below; missing values are unavailable.</p>
+    {rows.map(row => <div key={row.divisionId} className="report-comparison">
+      <strong>{row.divisionName}</strong>
+      {[['gross', 'Earnings'], ['deductions', 'Deductions']].map(([key, label]) => <div key={key} className="report-comparison-series">
+        <span>{label}</span><div className={`report-comparison-bar ${key}`} role="img" aria-label={`${row.divisionName} ${label}: ${row[key] == null ? 'Unavailable' : '\u20b9' + formatAmount(row[key])}`}
+          title={`${label}: ${row[key] == null ? 'Unavailable' : '\u20b9' + formatAmount(row[key])}`} style={{ width: `${100 * (Number(row[key]) || 0) / maximum}%` }} />
+        <span>{row[key] == null ? 'Unavailable' : '\u20b9' + formatAmount(row[key])}</span>
+      </div>)}
+    </div>)}
+  </section>
+}
+
+function MonthlyReport({ periods, periodsError, canExport, onError }) {
+  const recent = [...periods].sort((a, b) => String(b.startDate).localeCompare(String(a.startDate))).slice(0, 6)
+  const history = useLoader(() => Promise.all(recent.map(async period => ({ period, rows: await reportApi.divisionSummary(period.id) }))), [recent.map(period => period.id)])
+  if (periodsError || history.error) return <Alert kind="error">{periodsError || history.error}</Alert>
+  if (history.loading) return <LoadingState rows={4} />
+  const rows = (history.data || []).map(({ period, rows }) => ({ periodId: period.id, label: period.label,
+    available: rows.length > 0,
+    ...Object.fromEntries(['gross', 'deductions', 'net'].map(key => [key,
+      rows.every(row => row[key] != null && Number.isFinite(Number(row[key])))
+        ? rows.reduce((sum, row) => sum + Math.round(Number(row[key]) * 100), 0) / 100 : null,
+    ])),
+  }))
+  return <section aria-label="Recent period reports"><h3>Recent period reports</h3><p>Last six authorized periods; totals cover finalized payroll in your scope. No finalized data is distinct from zero.</p>
+    <DataTable rows={rows} rowKey={row => row.periodId} columns={[{ key: 'label', label: 'Period' },
+      ...['gross', 'deductions', 'net'].map(key => ({ key, label: key, render: row => row.available ? row[key] == null ? 'Unavailable' : '\u20b9' + formatAmount(row[key]) : 'No finalized data' })),
+      { key: 'export', label: 'Export', render: row => canExport && row.available && <button type="button" className="btn ghost sm" onClick={async () => {
+        try { saveBlob(await reportApi.downloadDivisionSummary(row.periodId), `division-summary-${row.label}.csv`) } catch (error) { onError(friendlyError(error)) }
+      }}>Export CSV</button> },
+    ]} emptyTitle="No authorized payroll periods" />
+  </section>
 }

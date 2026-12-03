@@ -5,7 +5,7 @@ export const PAYROLL_WORKFLOW_STEPS = [
   'Verify & review',
   'Submit',
   'Approval',
-  'Finalize & lock',
+  'Finalize & lock payroll',
   'Statements',
 ]
 
@@ -149,4 +149,14 @@ export function payrollWorkflowSteps({
     state: states[index],
     current: index === currentIndex,
   }))
+}
+
+export function salarySourceExplanation(details) {
+  if (!details) return 'Source not recorded for this component'
+  let source
+  try { source = typeof details === 'string' ? JSON.parse(details) : details } catch { return 'Source unavailable' }
+  if (source.kind === 'CORRECTION') return `Manual correction: ${source.reason || 'Reason not recorded'} · ${salarySourceExplanation(source.previous)}`
+  if (source.kind === 'ENTITLEMENT') return [source.source || 'Salary entitlement', source.importJobId && `Import #${source.importJobId}`, source.row && `Row ${source.row}`, `Effective ${source.effectiveFrom || 'unknown'} to ${source.effectiveTo || 'open-ended'}`].filter(Boolean).join(' \u00b7 ')
+  if (source.kind === 'CALCULATED') return [source.calculationType, source.base && `Base ${source.base}`, source.rate != null && `Rate ${source.rate}`, source.rounding, source.effectiveOn && `As of ${source.effectiveOn}`].filter(Boolean).join(' \u00b7 ')
+  return 'Source not recorded for this component'
 }

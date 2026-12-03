@@ -32,14 +32,14 @@ test('finalizer sees the data import queue and can open an approved job', async 
   await openImportJob(page, 30)
 
   await expect(page.getByRole('button', { name: 'Import approved data' })).toBeEnabled()
-  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0)
 })
 
 test('approver sees the import approval queue in the inbox', async ({ page }) => {
   await login(page, 'gm_md')
 
   await expect(nav(page).getByRole('button', { name: 'Approval inbox', exact: true })).toBeVisible()
-  await expect(nav(page).getByRole('button', { name: 'Data import', exact: true })).toHaveCount(0)
+  await expect(nav(page).getByRole('button', { name: 'Data import', exact: true })).toBeVisible()
 
   await nav(page).getByRole('button', { name: 'Approval inbox', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Approval inbox' })).toBeVisible()

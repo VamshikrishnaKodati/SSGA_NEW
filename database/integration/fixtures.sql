@@ -68,4 +68,12 @@ INSERT INTO user_role_scopes(id,user_id,role_id,division_id,wing_id,valid_from) 
  (5,5,4,NULL,NULL,'2020-01-01'),(6,6,5,NULL,1,'2020-01-01'),
  (7,7,2,2,NULL,'2020-01-01'),(8,8,6,NULL,NULL,'2020-01-01');
 SELECT setval(pg_get_serial_sequence('public.employees','id'), (SELECT max(id) FROM public.employees), true);
+SELECT setval(pg_get_serial_sequence('public.organizations','id'), (SELECT max(id) FROM public.organizations), true);
+SELECT setval(pg_get_serial_sequence('public.wings','id'), (SELECT max(id) FROM public.wings), true);
+SELECT setval(pg_get_serial_sequence('public.divisions','id'), (SELECT max(id) FROM public.divisions), true);
+SELECT setval(pg_get_serial_sequence('public.salary_components','id'), (SELECT max(id) FROM public.salary_components), true);
+SELECT setval(pg_get_serial_sequence('public.payroll_periods','id'), (SELECT max(id) FROM public.payroll_periods), true);
+SELECT setval(pg_get_serial_sequence('public.roles','id'), (SELECT max(id) FROM public.roles), true);
+SELECT setval(pg_get_serial_sequence('public.users','id'), (SELECT max(id) FROM public.users), true);
+SELECT setval(pg_get_serial_sequence('public.user_role_scopes','id'), (SELECT max(id) FROM public.user_role_scopes), true);
 COMMIT;

@@ -15,6 +15,7 @@ import {
   payrollScopeIsProcessable,
   payrollWorkflowSteps,
 } from '../../lib/payrollWorkspace.js'
+import { salarySourceExplanation } from '../../lib/payrollWorkspace.js'
 import { EmptyState } from '../../components/ui.jsx'
 
 const EDITABLE_BATCH_STATUSES = new Set(['DRAFT', 'REJECTED', 'REOPENED'])
@@ -973,6 +974,13 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       )
     }
 
+    if (canGenerate && detail.makerId === user.userId && status === 'DRAFT' && detail.runType === 'MONTHLY') {
+      actions.push(<button key="recalculate" type="button" className="module-button ghost" disabled={busy}
+        onClick={() => { setReasonAction({ type: 'recalculate', batchId: detail.batchId }); setReason('') }}>
+        Recalculate from sources
+      </button>)
+    }
+
     if (canReopen && status === 'FINALIZED') {
       actions.push(
         <button
@@ -1009,7 +1017,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
             setFinalizationConfirmed(false)
           }}
         >
-          Finalize &amp; lock
+          Finalize &amp; lock payroll
         </button>,
       )
     }
@@ -1130,7 +1138,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
           : 'Awaiting an independent authorized reviewer.'
     } else if (selected.status === 'APPROVED') {
       nextAction = finalizationEligibility?.eligible
-        ? 'Finalize and lock'
+        ? 'Finalize & lock payroll'
         : finalizationEligibility?.reason
           || finalizationEligibilityError
           || (canFinalize
@@ -1158,6 +1166,16 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
           </div>
           {renderBatchActions(selected)}
         </div>
+
+        <section className="totals-row" aria-label="Payroll batch summary">
+          <div><span>Gross salary</span><strong>{formatAmount(selected.grossTotal)}</strong></div>
+          <div><span>Total deductions</span><strong>{formatAmount(selected.deductionTotal)}</strong></div>
+          <div><span>Net salary</span><strong>{formatAmount(selected.netTotal)}</strong></div>
+          <div><span>Employees</span><strong>{selected.employeeCount}</strong></div>
+          <div><span>Period</span><strong>{selected.periodLabel}</strong></div>
+          <div><span>Division</span><strong>{selected.divisionName || selected.divisionId}</strong></div>
+          <div><span>Blocking issues</span><strong>{readinessError ? 'Unavailable' : readinessLoading || !readiness ? 'Checking' : readiness.issues.length}</strong></div>
+        </section>
 
         <section className="payroll-batch-context" aria-label="Read-only batch context">
           <div><span>Period</span><strong>{selected.periodLabel || '—'}</strong></div>
@@ -1205,6 +1223,13 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
             <strong>
               {readiness.verifiedTransactions}/{readiness.totalTransactions} transactions verified
             </strong>
+            {readiness.rowIssues?.length > 0 && <ul aria-label="Employees with blocking issues">
+              {readiness.rowIssues.map(row => <li key={row.transactionId}>
+                <button type="button" className="btn ghost sm" onClick={() => openComponentDetail(row)}>
+                  Review {row.name || row.hrmsId}
+                </button>
+              </li>)}
+            </ul>}
             {readiness.issues?.length > 0 && (
               <ul>
                 {readiness.issues.map((issue) => <li key={issue}>{issue}</li>)}
@@ -1228,11 +1253,14 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
             onSubmit={(event) => {
               event.preventDefault()
               runAction(
-                () => payrollApi.reopen(selected.batchId, reason),
+                () => reasonAction.type === 'recalculate'
+                  ? payrollApi.recalculate(selected.batchId, selected.version, reason)
+                  : payrollApi.reopen(selected.batchId, reason),
                 selected.batchId,
               )
             }}
           >
+            {reasonAction.type === 'recalculate' && <Alert kind="warning">Recalculation replaces this draft's employee rows and manual component corrections with current effective salary sources. Every row must be verified again. Held or transferred rows cannot be replaced.</Alert>}
             <label htmlFor="reason-input">Correction reason (required)</label>
             <textarea
               id="reason-input"
@@ -1244,7 +1272,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
             />
             <div className="detail-actions">
               <button className="module-button" type="submit" disabled={busy || !reason.trim()}>
-                Confirm reopen
+                {reasonAction.type === 'recalculate' ? 'Confirm recalculation' : 'Confirm reopen'}
               </button>
               <button
                 type="button"
@@ -1381,7 +1409,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
               <div className="table-wrap payroll-table-wrap">
                 <table className="data-table">
                   <thead>
-                    <tr><th>Action</th><th>Status change</th><th>Approver</th><th>When</th><th>Remarks</th></tr>
+                    <tr><th>Action</th><th>Status change</th><th>Approver</th><th>When</th><th>Batch version</th><th>Remarks</th></tr>
                   </thead>
                   <tbody>
                     {approvalHistory.map((entry) => (
@@ -1389,7 +1417,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                         <td>{entry.action}</td>
                         <td>{payrollBatchStatusLabel(entry.fromStatus)} → {payrollBatchStatusLabel(entry.toStatus)}</td>
                         <td>{entry.actedByName || `User ${entry.actedBy}`}</td>
-                        <td>{formatDate(entry.actedAt)}</td>
+                        <td>{formatDate(entry.actedAt)}</td><td>{entry.batchVersion ?? 'Not recorded'}</td>
                         <td>{entry.remarks || '—'}</td>
                       </tr>
                     ))}
@@ -1402,12 +1430,6 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
           </section>
         )}
 
-        <div className="totals-row">
-          <div><span>Gross salary</span><strong>{formatAmount(selected.grossTotal)}</strong></div>
-          <div><span>Total deductions</span><strong>{formatAmount(selected.deductionTotal)}</strong></div>
-          <div><span>Net salary</span><strong>{formatAmount(selected.netTotal)}</strong></div>
-          <div><span>Employees</span><strong>{selected.employeeCount}</strong></div>
-        </div>
 
         <div className="payroll-transaction-toolbar">
           <label className="form-field" htmlFor="transaction-search">
@@ -1590,13 +1612,13 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                   </div>
                   <div className="table-wrap payroll-table-wrap">
                     <table className="data-table">
-                      <thead><tr><th>Component</th><th>Category</th><th>Amount</th></tr></thead>
+                      <thead><tr><th>Component</th><th>Category</th><th>Amount</th><th>Source and effective dates</th></tr></thead>
                       <tbody>
                         {(componentDetail.lines || []).map((line) => (
                           <tr key={`${line.componentId}-${line.category}`}>
                             <td>{line.componentName}</td>
                             <td>{line.category}</td>
-                            <td className="amount">{formatAmount(line.amount)}</td>
+                            <td className="amount">{formatAmount(line.amount)}</td><td>{salarySourceExplanation(line.sourceDetails)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1744,6 +1766,8 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       return (
         <div className="payroll-stage-content">
           <h4>Generate salary</h4>
+          {canGenerate && onNavigate && periodId && divisionId && <button type="button" className="module-button ghost"
+            onClick={() => onNavigate(`imports?operation=EMPLOYEES_AND_MONTHLY_PAYROLL&periodId=${periodId}&divisionId=${divisionId}`)}>Import monthly inputs</button>}
           {selected ? (
             <p className="muted-text">
               A batch is selected for review. Return to the batch list and clear the selection before starting a separate generation workflow.
@@ -1834,7 +1858,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
     if (activeStage === 7) {
       return (
         <div className="payroll-stage-content">
-          <h4>Finalize &amp; lock</h4>
+          <h4>Finalize &amp; lock payroll</h4>
           {renderSelectedBatch()}
           {selected?.status === 'APPROVED' && !finalizationEligibility?.eligible && (
             <p className="muted-text">
@@ -2224,7 +2248,7 @@ function StatementLines({ payload }) {
               {earnings.map((line) => (
                 <tr key={line.code}>
                   <td>{line.name}</td>
-                  <td className="amount">{formatAmount(line.amount)}</td>
+                  <td className="amount">{formatAmount(line.amount)}</td><td>{salarySourceExplanation(line.sourceDetails)}</td>
                 </tr>
               ))}
             </tbody>
@@ -2238,7 +2262,7 @@ function StatementLines({ payload }) {
               {deductions.map((line) => (
                 <tr key={line.code}>
                   <td>{line.name}</td>
-                  <td className="amount">{formatAmount(line.amount)}</td>
+                  <td className="amount">{formatAmount(line.amount)}</td><td>{salarySourceExplanation(line.sourceDetails)}</td>
                 </tr>
               ))}
             </tbody>

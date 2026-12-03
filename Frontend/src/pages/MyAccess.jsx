@@ -1,7 +1,9 @@
 import { useMemo } from 'react'
 import { meApi } from '../services/api.js'
+import { assignmentScope } from '../lib/dashboardWork.js'
+import { humanizeStatus } from '../lib/format.js'
 import { useLoader } from '../lib/useLoader.js'
-import { ROLE_LABELS } from '../lib/permissions.js'
+import { ROLE_LABELS, SRS_ROLE_CODES, canonicalRole } from '../lib/permissions.js'
 import {
   Alert,
   Chip,
@@ -11,17 +13,12 @@ import {
   PageHeader,
 } from '../components/ui.jsx'
 
-function scopeText(assignment) {
-  if (assignment.divisionName) return assignment.divisionName
-  if (assignment.wingName) return assignment.wingName
-  return assignment.scopeLabel || 'Organization'
-}
 
 export default function MyAccess({ user, ability, onSessionExpired }) {
   const access = useLoader(() => meApi.access(), [], { enabled: true })
 
   const assignments = access.data?.assignments || []
-  const permissions = access.data?.permissions || []
+  const permissions = (user.authorities || []).filter(code => !code.startsWith('ROLE_') && code.includes('.'))
 
   const roleChips = useMemo(
     () => Array.from(new Set((access.data?.assignments || []).map((assignment) => assignment.roleCode))),
@@ -52,12 +49,16 @@ export default function MyAccess({ user, ability, onSessionExpired }) {
         <div className="panel-body">
           <DefinitionList
             items={[
+              { term: 'Active role', value: user.activeAssignment?.roleName || ROLE_LABELS[canonicalRole(user.activeAssignment?.roleCode)] },
+              { term: 'Active scope', value: assignmentScope(user.activeAssignment) },
+              { term: 'Allowed actions', value: permissions.length ? permissions.map(code => humanizeStatus(code.replaceAll('.', '_'))).join(', ') : 'No active permissions' },
+              { term: 'Payroll finalization', value: permissions.includes('payroll.finalize') ? 'Granted by the active assignment; independent actor and current batch eligibility are still required.' : 'Not granted by the active assignment.' },
               { term: 'Username', value: user.username },
               { term: 'User ID', value: user.userId },
               {
                 term: 'Roles',
                 value: roleChips.length
-                  ? roleChips.map((code) => ROLE_LABELS[code] || code).join(', ')
+                  ? roleChips.map((code) => ROLE_LABELS[canonicalRole(code)] || code).join(', ')
                   : 'No roles assigned',
               },
               { term: 'Permissions', value: `${permissions.length} effective` },
@@ -96,7 +97,7 @@ export default function MyAccess({ user, ability, onSessionExpired }) {
                   {assignments.map((assignment) => (
                     <tr key={assignment.assignmentId}>
                       <td>{assignment.roleName || ROLE_LABELS[assignment.roleCode] || assignment.roleCode}</td>
-                      <td>{scopeText(assignment)}</td>
+                      <td>{assignmentScope(assignment)}</td>
                       <td><Chip tone="neutral">{assignment.maxScope}</Chip></td>
                     </tr>
                   ))}
@@ -107,11 +108,12 @@ export default function MyAccess({ user, ability, onSessionExpired }) {
         </div>
       </section>
 
+      <details className="panel section-gap"><summary>Nine SRS roles</summary><ul>{SRS_ROLE_CODES.map(code => <li key={code}>{ROLE_LABELS[code]}</li>)}</ul></details>
       <section className="panel section-gap">
         <div className="panel-head">
           <div>
             <h3>Effective permissions</h3>
-            <p>What these roles allow you to do, after any administrator override</p>
+            <p>What your active assignment allows you to do; switching assignments refreshes these actions</p>
           </div>
         </div>
         <div className="panel-body">

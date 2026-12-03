@@ -106,3 +106,13 @@ test('finalization requires approved backend eligibility, matching version and s
   assert.equal(canFinalize({ userId: batch.makerId }), false)
   assert.equal(canFinalize({ userId: batch.checkerId }), false)
 })
+
+test('salary explanations preserve imported dates, manual correction and calculation policy', async () => {
+  const { salarySourceExplanation } = await import('./payrollWorkspace.js')
+  const imported = { kind: 'ENTITLEMENT', importJobId: 7, row: 2, effectiveFrom: '2026-01-01', effectiveTo: '2026-12-31' }
+  assert.match(salarySourceExplanation(JSON.stringify(imported)), /Import #7.*Row 2.*2026-01-01.*2026-12-31/)
+  assert.match(salarySourceExplanation({ kind: 'CORRECTION', reason: 'Approved adjustment', previous: imported }), /Approved adjustment.*Import #7/)
+  assert.match(salarySourceExplanation({ kind: 'CALCULATED', rate: 0.1, base: 'BASIC_PAY', rounding: 'HALF_UP whole rupees' }), /BASIC_PAY.*0.1.*whole rupees/)
+  assert.match(salarySourceExplanation(null), /not recorded/)
+  assert.equal(salarySourceExplanation('{'), 'Source unavailable')
+})

@@ -89,7 +89,7 @@ function wingFilterValue(employee) {
   return name ? `name:${name.toLowerCase()}` : ''
 }
 
-export default function EmployeeMaster({ ability, onSessionExpired }) {
+export default function EmployeeMaster({ ability, onSessionExpired, onNavigate }) {
   const [query, setQuery] = useState('')
   const [wingFilter, setWingFilter] = useState('')
   const [divisionFilter, setDivisionFilter] = useState('')
@@ -237,6 +237,7 @@ export default function EmployeeMaster({ ability, onSessionExpired }) {
             <button type="button" className="btn ghost" onClick={employees.reload}>
               <Icon name="refresh" size={14} /> Refresh
             </button>
+            {ability.has('employee.create') && onNavigate && <button type="button" className="btn ghost" onClick={() => onNavigate('imports?operation=EMPLOYEE_MASTER')}>Import employees</button>}
             {ability.has('employee.create') ? (
               <button type="button" className="btn" onClick={() => { setFormEmployee(null); setFormMode('create') }}>
                 <Icon name="plus" size={14} /> New employee

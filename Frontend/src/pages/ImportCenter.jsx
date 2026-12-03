@@ -1,8 +1,10 @@
 import { useEffect, useEffectEvent, useState } from 'react'
-import { divisionApi, importApi, mappingProfileApi, saveBlob } from '../services/api.js'
+import { divisionApi, importApi, mappingProfileApi, periodApi, saveBlob } from '../services/api.js'
 import { formatAmount, formatDateTime, friendlyError, humanizeStatus } from '../lib/format.js'
 import { useLoader } from '../lib/useLoader.js'
 import { approveBlocked, finalizeBlocked, uploadRejection } from '../lib/importGuards.js'
+import { usePagedRows } from '../lib/usePagedRows.js'
+import { assignmentScope, importNextAction } from '../lib/dashboardWork.js'
 import {
   SHEET_TYPES,
   CONTRACT_VERSION,
@@ -10,7 +12,9 @@ import {
   fieldRequirement,
   operationGuidance,
   preparationChecklist,
-  TARGET_FIELDS,
+  visibleMappingFields,
+  changeMappingLayout,
+  contextualMappingDefaults,
   OPTION_FIELDS,
   SUPPORTS_WIDE,
   VALIDATABLE_TYPE,
@@ -31,6 +35,7 @@ import {
   DefinitionList,
   Icon,
   PageHeader,
+  Pagination,
   ReasonDialog,
   StatusChip,
 } from '../components/ui.jsx'
@@ -64,7 +69,7 @@ function ConfidenceChip({ confidence, reason }) {
   )
 }
 
-export default function ImportCenter({ user, ability, onSessionExpired, initialJobId }) {
+export default function ImportCenter({ user, ability, onSessionExpired, initialJobId, initialOperation, initialPeriodId, initialDivisionId }) {
   const [step, setStep] = useState(0)
   const [job, setJob] = useState(null)
   const [analysis, setAnalysis] = useState(null)
@@ -79,13 +84,27 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
   const [dialog, setDialog] = useState(null)
   const [lookupId, setLookupId] = useState('')
   const [jobs, setJobs] = useState([])
+  const [jobsError, setJobsError] = useState('')
+  const [jobsLoading, setJobsLoading] = useState(true)
+  const [jobQuery, setJobQuery] = useState('')
+  const [jobStatus, setJobStatus] = useState('')
+  const filteredJobs = jobs.filter(row => (!jobStatus || row.status === jobStatus)
+    && `${row.jobId} ${row.fileName} ${row.operation || row.sourceType}`.toLowerCase().includes(jobQuery.trim().toLowerCase()))
+  const jobPages = usePagedRows(filteredJobs, 10)
+  const context = useLoader(async () => {
+    const [periods, scopedDivisions] = await Promise.all([periodApi.list(), divisionApi.myScope()])
+    const period = periods.find(row => String(row.id) === initialPeriodId)
+    const division = scopedDivisions.find(row => String(row.id) === initialDivisionId)
+    if (!period || !division || period.status !== 'OPEN' || (period.organizationId != null && division.organizationId != null && period.organizationId !== division.organizationId)) throw new Error('The requested open payroll period or division is unavailable in this scope.')
+    return { period, division }
+  }, [initialPeriodId, initialDivisionId], { enabled: Boolean(initialPeriodId && initialDivisionId) })
   const [previews, setPreviews] = useState({})
   const [profiles, setProfiles] = useState([])
   const [progress, setProgress] = useState(null)
   const [dragOver, setDragOver] = useState(false)
   const [mappingQuery, setMappingQuery] = useState('')
   const [issueFilter, setIssueFilter] = useState('ALL')
-  const [operation, setOperation] = useState('EMPLOYEE_MASTER_AND_COMPONENTS')
+  const [operation, setOperation] = useState(IMPORT_CONTRACT.operations.some(op => op.type === initialOperation && op.available !== false) ? initialOperation : 'EMPLOYEE_MASTER_AND_COMPONENTS')
   const [workbookLayout, setWorkbookLayout] = useState('AUTO')
 
   const canPrepare = ability.hasAny('salary.manage', 'payroll.prepare', 'employee.create')
@@ -105,6 +124,10 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
     [],
     { enabled: step === 3 && canAssign },
   )
+
+  const mappingPeriods = useLoader(() => periodApi.list(), [], {
+    enabled: step === 1 && drafts[selectedSheet]?.type === 'EMPLOYEES_AND_MONTHLY_PAYROLL',
+  })
 
   const actorId = user?.userId
   const identity = {
@@ -132,9 +155,10 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
   }
 
   function layoutOptionsFor(type) {
-    return workbookLayout !== 'AUTO' && SUPPORTS_WIDE.has(type)
-      ? { layout: workbookLayout }
-      : {}
+    return {
+      ...contextualMappingDefaults(type, context.data),
+      ...(workbookLayout !== 'AUTO' && SUPPORTS_WIDE.has(type) ? { layout: workbookLayout } : {}),
+    }
   }
 
   function seed(authoredSheets) {
@@ -142,13 +166,14 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
     const templateLayout = authoredSheets?.find(sheet => sheet.suggestedLayout)?.suggestedLayout
     if (templateLayout) setWorkbookLayout(templateLayout)
     ;(authoredSheets || []).forEach((sheet) => {
-      const suggested = SHEET_TYPES.some((type) => type.value === sheet.suggestedType)
+      const detected = SHEET_TYPES.some((type) => type.value === sheet.suggestedType)
         ? sheet.suggestedType
         : ''
+      const suggested = initialOperation && !['REFERENCE_ONLY', 'SKIP', 'COMPONENT_CATALOG_REFERENCE'].includes(detected) ? operation : detected
       next[sheet.sheetIndex] = {
         type: suggested,
         columns: {},
-        options: sheet.suggestedLayout ? { layout: sheet.suggestedLayout } : layoutOptionsFor(suggested),
+        options: { ...layoutOptionsFor(suggested), ...(sheet.suggestedLayout ? { layout: sheet.suggestedLayout } : {}) },
         components: [{ code: '', header: '' }],
         notes: '',
         mappingResult: null,
@@ -159,14 +184,22 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
     setSelectedSheet(authoredSheets?.find(sheet => !['REFERENCE_ONLY', 'SKIP', 'COMPONENT_CATALOG_REFERENCE'].includes(sheet.suggestedType))?.sheetIndex ?? authoredSheets?.[0]?.sheetIndex ?? null)
   }
 
+  function rememberJobLocation(id) {
+    const params = new URLSearchParams(window.location.hash.split('?')[1] || '')
+    params.set('jobId', String(id))
+    window.history.replaceState(null, '', `#/imports?${params}`)
+  }
+
   const upload = guard("Upload", async (file) => {
     const rejection = uploadRejection(file)
     if (rejection) {
       setError(rejection)
       return
     }
+    if (initialPeriodId && initialDivisionId && !context.data) throw new Error(context.error || 'Wait for the payroll context to load before uploading.')
     setBusy('upload')
     const response = await importApi.upload(file)
+    rememberJobLocation(response.jobId)
     setJob({
       jobId: response.jobId,
       status: response.status,
@@ -221,6 +254,7 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
     setAnalysis(response)
     setProgress(progressResponse)
     setWorkflow(workflowResponse)
+    rememberJobLocation(id)
     seed(response.sheets)
     setStep(SUBMITTED_STATUSES.has(status) ? 4 : savedValidation ? 3 : 1)
     setMessage(`Loaded import job #${id}.`)
@@ -228,8 +262,19 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
 
   const openLinkedJob = useEffectEvent(id => loadById(Number(id)))
   useEffect(() => {
-    if (/^[1-9]\d*$/.test(initialJobId || '')) void openLinkedJob(initialJobId)
-  }, [initialJobId])
+    if (!context.loading && /^[1-9]\d*$/.test(initialJobId || '')) void openLinkedJob(initialJobId)
+  }, [initialJobId, context.loading])
+
+  const refreshStatus = guard('Refresh status', async () => {
+    setBusy('refresh')
+    const [latestProgress, latestWorkflow] = await Promise.all([
+      importApi.progress(job.jobId), importApi.workflow(job.jobId),
+    ])
+    setProgress(latestProgress)
+    setWorkflow(latestWorkflow)
+    setJob(previous => ({ ...previous, status: latestProgress.status }))
+    if (SUBMITTED_STATUSES.has(latestProgress.status)) setStep(4)
+  })
 
   useEffect(() => {
     if (!job?.jobId || (busy !== 'Finalize' && job.status !== 'IMPORTING')) return undefined
@@ -262,12 +307,15 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
   }, [busy, job?.jobId, job?.status, onSessionExpired])
 
   async function refreshJobs() {
+    setJobsLoading(true)
+    setJobsError('')
     try {
       const response = await importApi.listJobs()
       setJobs(Array.isArray(response) ? response : [])
     } catch (requestError) {
       if (requestError?.status === 401 && onSessionExpired) onSessionExpired()
-    }
+      setJobsError(friendlyError(requestError, 'Load recent jobs'))
+    } finally { setJobsLoading(false) }
   }
 
   async function loadProfiles(importType) {
@@ -531,15 +579,13 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
   }
 
   function patchDraft(sheetIndex, nestedKey, nestedPatch) {
-    setDrafts((previous) => ({
-      ...previous,
-      [sheetIndex]: {
-        ...previous[sheetIndex],
-        [nestedKey]: { ...previous[sheetIndex][nestedKey], ...nestedPatch },
-        mappingResult: null,
-        validation: null,
-      },
-    }))
+    setDrafts(previous => {
+      const draft = nestedKey === 'options' && nestedPatch.layout
+        ? changeMappingLayout(previous[sheetIndex], nestedPatch.layout) : previous[sheetIndex]
+      return { ...previous, [sheetIndex]: {
+        ...draft, [nestedKey]: { ...draft[nestedKey], ...nestedPatch }, mappingResult: null, validation: null,
+      } }
+    })
   }
 
   function patchComponent(sheetIndex, index, patch) {
@@ -863,12 +909,12 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
           {IMPORT_CONTRACT.preparationNotes.map(note => <p className="inline-meta" key={note}>{note}</p>)}
           <p>{IMPORT_CONTRACT.afterUpload}</p>
         </section>
-        <button type="button" className="btn ghost" disabled={operation === 'MONTHLY_PAYROLL'} onClick={guard('Download template', async () => {
+        {canPrepare && <button type="button" className="btn ghost" onClick={guard('Download template', async () => {
           const layout = SUPPORTS_WIDE.has(operation) && workbookLayout !== 'LONG' ? 'WIDE' : 'LONG'
           const blob = await importApi.contractTemplate(operation, layout)
           saveBlob(blob, `ssga-${operation}-v${CONTRACT_VERSION}.xlsx`)
           setWorkbookLayout(layout)
-        })}>Download operation template and authorized lookups</button>
+        })}>Download operation template and authorized lookups</button>}
         {canPrepare ? (
           <label
             className={`dropzone${dragOver ? ' dragover' : ''}`}
@@ -926,22 +972,24 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
         <div className="import-subsection">
           <div className="import-subhead">
             <strong>Recent jobs</strong>
-            <button type="button" className="btn ghost sm" onClick={refreshJobs}>
+            <button type="button" className="btn ghost sm" disabled={jobsLoading} onClick={refreshJobs}>
               <Icon name="refresh" size={13} /> Refresh
             </button>
           </div>
-          <DataTable
+          <div className="toolbar">
+            <label className="field"><span>Search recent jobs</span><input type="search" value={jobQuery} onChange={event => { setJobQuery(event.target.value); jobPages.setPage(1) }} /></label>
+            <label className="field"><span>Job status</span><select value={jobStatus} onChange={event => { setJobStatus(event.target.value); jobPages.setPage(1) }}>
+              <option value="">All statuses</option>{[...new Set(jobs.map(row => row.status))].sort().map(status => <option key={status} value={status}>{status === 'VALIDATED' ? 'Ready to submit' : humanizeStatus(status)}</option>)}
+            </select></label>
+          </div>
+          {jobsError && <Alert kind="error">{jobsError} <button className="btn ghost sm" type="button" onClick={refreshJobs}>Retry</button></Alert>}
+          {jobsLoading && <p role="status">Loading recent jobs…</p>}
+          {!jobsLoading && !jobsError && <DataTable
             columns={[
-              { key: 'jobId', label: 'Job', align: 'right' },
-              { key: 'fileName', label: 'File', render: (row) => row.fileName || '—' },
-              { key: 'sourceType', label: 'Source', render: (row) => row.sourceType ? humanizeStatus(row.sourceType) : '—' },
-              { key: 'status', label: 'Status', render: (row) => <StatusChip value={row.status} /> },
-              { key: 'validRows', label: 'Valid rows', align: 'right', render: (row) => row.validRows ?? '—' },
-              {
-                key: 'approvers',
-                label: 'Approvers',
-                render: (row) => row.approvers || (row.status === 'AWAITING_APPROVAL' ? 'Any authorized approver' : '—'),
-              },
+              { key: 'fileName', label: 'Workbook', render: row => row.fileName || `Job #${row.jobId}` },
+              { key: 'operation', label: 'Operation', render: row => row.operation ? row.operation.split(', ').map(type => IMPORT_CONTRACT.operations.find(op => op.type === type)?.label || humanizeStatus(type)).join(', ') : row.sourceType && row.sourceType !== 'UNCLASSIFIED' ? humanizeStatus(row.sourceType) : 'Choose operation on Map' },
+              { key: 'status', label: 'Status', render: row => <StatusChip value={row.status === 'VALIDATED' ? 'READY_TO_SUBMIT' : row.status} /> },
+              { key: 'nextAction', label: 'Next action', render: row => row.status === 'IMPORTED' ? 'View result' : importNextAction(row) },
               {
                 key: 'actions',
                 label: '',
@@ -952,11 +1000,12 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
                 ),
               },
             ]}
-            rows={jobs}
+            rows={jobPages.paged}
             rowKey={(row) => row.jobId}
-            emptyTitle="No import jobs yet"
-            emptyDescription="Upload a workbook or open a job by ID above"
-          />
+            emptyTitle={jobs.length ? 'No matching jobs' : 'No import jobs yet'}
+            emptyDescription="Search covers the latest 100 accessible jobs. Older jobs can be opened by ID."
+          />}
+          {!jobsLoading && !jobsError && <Pagination {...jobPages} onChange={jobPages.setPage} />}
         </div>
 
         {job && (
@@ -1118,7 +1167,7 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
                         </tr>
                       </thead>
                       <tbody>
-                        {(TARGET_FIELDS[activeDraft.type] || []).filter(([field, label]) => {
+                        {visibleMappingFields(activeDraft).filter(([field, label]) => {
                           if (!mappingQuery.trim()) return true
                           const q = mappingQuery.trim().toLowerCase()
                           const header = activeDraft.columns[field] || ''
@@ -1233,7 +1282,7 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
                       )}
                     </div>
 
-                    {SUPPORTS_WIDE.has(activeDraft.type) && (
+                    {SUPPORTS_WIDE.has(activeDraft.type) && activeDraft.options.layout !== 'LONG' && (
                       <div className="import-subsection">
                         <div className="import-subhead">
                           <strong>Wide-layout component columns</strong>
@@ -1280,7 +1329,16 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
                           {(OPTION_FIELDS[activeDraft.type] || []).map(([key, label, kind, choices]) => (
                             <label className="field" key={key}>
                               <span>{label}</span>
-                              {kind === 'select' ? (
+                              {kind === 'period' ? (
+                                <>
+                                  <select aria-label={label} value={activeDraft.options[key] || ''} disabled={!canPrepare || mappingPeriods.loading || Boolean(mappingPeriods.error)}
+                                    onChange={event => patchDraft(selectedSheet, 'options', { [key]: event.target.value })}>
+                                    <option value="">Select an authorized open period</option>
+                                    {(mappingPeriods.data || []).filter(period => period.status === 'OPEN').map(period => <option key={period.id} value={period.id}>{period.label} · {period.organizationName}</option>)}
+                                  </select>
+                                  {mappingPeriods.error && <span role="alert">{mappingPeriods.error} <button type="button" className="btn ghost sm" onClick={mappingPeriods.reload}>Retry periods</button></span>}
+                                </>
+                              ) : kind === 'select' ? (
                                 <select
                                   value={activeDraft.options[key] || ''}
                                   onChange={(event) => patchDraft(selectedSheet, 'options', { [key]: event.target.value })}
@@ -1698,15 +1756,17 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
       </div>
       <div className="import-panel-body">
         <div className="detail-actions compact">
-          <button type="button" className="btn" disabled={!canDecide || isApproverBlocked || busy === 'Approve'} onClick={() => setDialog({ kind: 'approve' })}>
+          {canDecide && !isApproverBlocked && job?.status === 'AWAITING_APPROVAL' && <>
+          <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => setDialog({ kind: 'approve' })}>
             {busy === 'Approve' ? 'Approving…' : 'Approve'}
           </button>
-          <button type="button" className="btn danger" disabled={!canDecide || isApproverBlocked || busy === 'Reject'} onClick={() => setDialog({ kind: 'reject' })}>
+          <button type="button" className="btn danger" disabled={Boolean(busy)} onClick={() => setDialog({ kind: 'reject' })}>
             Reject
           </button>
-          <button type="button" className="btn" disabled={!canFinalize || isFinalizerBlocked || job?.status !== 'APPROVED' || busy === 'Finalize'} onClick={() => setDialog({ kind: 'finalize' })}>
+          </>}
+          {canFinalize && !isFinalizerBlocked && job?.status === 'APPROVED' && <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => setDialog({ kind: 'finalize' })}>
             {busy === 'Finalize' ? 'Importing…' : 'Import approved data'}
-          </button>
+          </button>}
         </div>
 
         {isApproverBlocked && canDecide && job?.status === 'AWAITING_APPROVAL' && (
@@ -1714,14 +1774,14 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
             Maker–checker: you uploaded or submitted this job, so a different approver must approve it.
           </Alert>
         )}
-        {!isApproverBlocked && isFinalizerBlocked && canFinalize && job?.status === 'AWAITING_APPROVAL' && (
+        {isFinalizerBlocked && canFinalize && job?.status === 'APPROVED' && (
           <Alert kind="warning">
-            Maker–checker: you already approved this job, so a different user must finalize it.
+            Maker–checker: you uploaded, submitted or approved this job, so a different user must import it.
           </Alert>
         )}
         {job?.status === 'APPROVED' && (
           <Alert kind="info">
-            Approved and ready to import.
+            Approved · Import pending
           </Alert>
         )}
 
@@ -1730,13 +1790,13 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
             items={[
               { term: 'Job ID', value: workflow.jobId ?? job.jobId },
               { term: 'Status', value: <StatusChip value={workflow.status} /> },
-              { term: 'Uploaded by', value: workflow.uploadedBy ?? '—' },
-              { term: 'Submitted by', value: workflow.submittedBy ?? '—' },
-              { term: 'Approved by', value: workflow.approvedBy ?? '—' },
-              { term: 'Finalized by', value: workflow.finalizedBy ?? '—' },
-              { term: 'Inserted/imported rows', value: workflow.importedRows ?? '—' },
-              { term: 'Skipped rows', value: workflow.skippedRows ?? '—' },
-              { term: 'Failed rows', value: workflow.errorRows ?? '—' },
+              { term: 'Uploaded by', value: workflow.uploadedByName || workflow.uploadedBy || '—' },
+              { term: 'Submitted by', value: `${workflow.submittedByName || workflow.submittedBy || '—'}${workflow.submittedAt ? ` · ${formatDateTime(workflow.submittedAt)}` : ''}` },
+              { term: 'Approved by', value: `${workflow.approvedByName || workflow.approvedBy || '—'}${workflow.approvedAt ? ` · ${formatDateTime(workflow.approvedAt)}` : ''}` },
+              { term: 'Finalized by', value: `${workflow.finalizedByName || workflow.finalizedBy || '—'}${workflow.finalizedAt ? ` · ${formatDateTime(workflow.finalizedAt)}` : ''}` },
+              { term: 'Inserted/imported rows', value: workflow.importedRows ?? (progress?.progressAvailable ? progress.importedRows : '—') },
+              { term: 'Skipped rows', value: workflow.skippedRows ?? (progress?.progressAvailable ? progress.skippedRows : '—') },
+              { term: 'Failed rows', value: workflow.errorRows ?? (progress?.progressAvailable ? progress.failedRows : '—') },
               { term: 'Imported amount', value: formatAmount(workflow.importedAmountTotal) },
               { term: 'Imported earnings', value: formatAmount(workflow.importedEarningsTotal) },
               { term: 'Imported deductions', value: formatAmount(workflow.importedDeductionsTotal) },
@@ -1857,6 +1917,29 @@ export default function ImportCenter({ user, ability, onSessionExpired, initialJ
   return (
     <div className="import-wizard-shell">
       {headerBar}
+      {context.error && <Alert kind="error">{context.error}</Alert>}
+      {context.data && <Alert kind="info">Import context: {context.data.period.label} · {context.data.division.name}. Review these defaults on Map.</Alert>}
+      {job && <section className="panel panel-body" aria-label="Import workflow status">
+        <ol className="import-workflow-track" aria-label="Workflow milestones">
+          {['UPLOADED', 'MAPPED', 'VALIDATED', 'AWAITING_APPROVAL', 'APPROVED', 'IMPORTED'].map(status => (
+            <li key={status} aria-current={job.status === status ? 'step' : undefined}>
+              {status === 'AWAITING_APPROVAL' ? 'Submitted' : humanizeStatus(status)}
+            </li>
+          ))}
+        </ol>
+        <div className="section-heading">
+          <div>
+            <strong>Last confirmed status: {job.status === 'IMPORTED' ? 'Import complete' : importNextAction(job)}</strong>
+            <p>Pending with: {['IMPORTED', 'PARTIALLY_IMPORTED'].includes(job.status)
+              ? 'No pending workflow action'
+              : job.status === 'IMPORTING' ? 'Import processing'
+                : job.status === 'AWAITING_APPROVAL' ? workflow?.assignedApprovers || `Approving Authority · ${assignmentScope(user?.activeAssignment)}`
+                  : job.status === 'APPROVED' ? `Eligible finalizer · ${assignmentScope(user?.activeAssignment)}`
+                    : workflow?.uploadedByName || 'Payroll Operator'}</p>
+          </div>
+          <button type="button" className="btn ghost" disabled={Boolean(busy)} onClick={refreshStatus}>Refresh status</button>
+        </div>
+      </section>}
       {error && <Alert kind="error">{error}</Alert>}
       {workflow?.rejectionReason && <Alert kind="warning">Rejected: {workflow.rejectionReason}</Alert>}
       {message && <Alert kind="success" onDismiss={() => setMessage('')}>{message}</Alert>}

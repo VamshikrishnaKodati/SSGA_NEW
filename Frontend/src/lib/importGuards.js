@@ -1,6 +1,13 @@
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 export const ACCEPTED_EXTENSIONS = ['.xlsx', '.xlsm', '.xls', '.csv']
 
+export function loginDestination(hash) {
+  const [page, query] = (hash || '').split('?')
+  const params = new URLSearchParams(query)
+  const id = page === '#/imports' ? params.get('jobId') : page === '#/payroll' ? params.get('batchId') : null
+  return /^[1-9]\d*$/.test(id || '') ? hash : '#/dashboard'
+}
+
 export function uploadRejection(file) {
   const dot = file.name.lastIndexOf('.')
   const extension = dot < 0 ? '' : file.name.slice(dot).toLowerCase()

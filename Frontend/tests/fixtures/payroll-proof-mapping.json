@@ -1,0 +1,13 @@
+{
+  "confirmedType": "SALARY_ENTITLEMENTS",
+  "columnMapping": {
+    "hrmsId": "HRMS ID",
+    "componentCode": "Component Code",
+    "amount": "Amount",
+    "effectiveFrom": "Effective From",
+    "effectiveTo": "Effective To"
+  },
+  "options": {
+    "layout": "LONG"
+  }
+}

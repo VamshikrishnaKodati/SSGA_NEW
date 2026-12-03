@@ -42,7 +42,8 @@ public record EmployeeResponse(
         Long payrollUnitId,
         String payrollUnitName,
         List<Identity> identities,
-        List<BankAccount> bankAccounts
+        List<BankAccount> bankAccounts,
+        java.time.OffsetDateTime createdAt
 ) {
     public record Identity(
             String identityType,

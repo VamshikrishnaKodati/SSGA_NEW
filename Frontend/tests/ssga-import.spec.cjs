@@ -130,8 +130,8 @@ test('salary workbook: validate, submit, approve, refresh, finalize once, reconc
     await page.getByRole('button', { name: 'Open job', exact: true }).click();
     await expect(page.getByText('Imported', { exact: true }).first()).toBeVisible();
     await page.reload();
-    await page.getByPlaceholder('Job ID', { exact: true }).fill(String(id));
-    await page.getByRole('button', { name: 'Open job', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp('#/imports\\?jobId=' + id + '$'));
+    await expect(page.getByText('Loaded import job #' + id + '.', { exact: true })).toBeVisible();
     await expect(page.getByText('Imported', { exact: true }).first()).toBeVisible();
   } finally {
     await Promise.all(contexts.map(context => context.close()));

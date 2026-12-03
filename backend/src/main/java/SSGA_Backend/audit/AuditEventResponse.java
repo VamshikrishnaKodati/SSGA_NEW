@@ -14,5 +14,7 @@ public record AuditEventResponse(
         Long wingId,
         Long divisionId,
         String reason,
-        UUID requestId
+        UUID requestId,
+        String beforeSummary,
+        String afterSummary
 ) {}
