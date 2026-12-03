@@ -108,7 +108,7 @@ UPDATE public.roles SET name = 'Finance Finalizer'             WHERE code = 'FIN
 -- MD, ED, CGM Finance or CGM Technical, and RLS can only reach a division for
 -- them if the role is ORG-scoped with a NULL wing/division. Migration 46 used to
 -- make this change; it lives here so the value has a single owner.
-UPDATE public.roles SET max_scope = 'ORG'      WHERE code IN ('SYS_ADMIN','ORG_ADMIN','AUDITOR');
+UPDATE public.roles SET max_scope = 'ORG'      WHERE code IN ('SYS_ADMIN','ORG_ADMIN','AUDITOR','APPROVING_AUTH');
 UPDATE public.roles SET max_scope = 'WING'     WHERE code = 'WING_ADMIN';
 UPDATE public.roles SET max_scope = 'DIVISION' WHERE code IN ('DIV_ADMIN','PAYROLL_OPERATOR','REPORT_USER');
 UPDATE public.roles SET max_scope = 'SELF'     WHERE code = 'EMPLOYEE';

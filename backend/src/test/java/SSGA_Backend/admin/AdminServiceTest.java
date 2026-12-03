@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,41 @@ import SSGA_Backend.support.FakeJdbcTemplate;
  * caller escaping the permission model, so they are worth asserting directly.
  */
 class AdminServiceTest {
+
+    /**
+     * create() used to read the audit actor before setting the PostgreSQL RLS
+     * context, so every user creation failed with "Authenticated database user
+     * context is missing".
+     */
+    @Test
+    void creatingAUserSetsTheRlsContext() {
+        FakeJdbcTemplate jdbc = new FakeJdbcTemplate()
+                .answer("count(*) FROM public.users", 0L);
+        RlsContext rlsContext = mock(RlsContext.class);
+
+        AdminUserService service = new AdminUserService(jdbc, rlsContext);
+
+        assertThrows(IllegalStateException.class, () -> service.create(
+                new AdminDtos.UserCreateRequest(
+                        "vamshi", "Vamshi", null, "T-0004",
+                        "long-enough-password",
+                        List.of(new AdminDtos.UserScope(19L, null, null))
+                )
+        ));
+
+        verify(rlsContext).setCurrentUser();
+    }
+
+    @Test
+    void resettingAPasswordSetsTheRlsContext() {
+        FakeJdbcTemplate jdbc = new FakeJdbcTemplate();
+        RlsContext rlsContext = mock(RlsContext.class);
+
+        new AdminUserService(jdbc, rlsContext).resetPassword(1L, "long-enough-password");
+
+        verify(rlsContext).setCurrentUser();
+        assertTrue(jdbc.executedSqlContaining("write_audit_log"));
+    }
 
     @Test
     void listRejectsOutOfRangePaging() {

@@ -275,6 +275,8 @@ public class AdminUserService {
 
     @Transactional
     public AdminDtos.UserResponse create(AdminDtos.UserCreateRequest request) {
+        rlsContext.setCurrentUser();
+
         String username = requireText(request.username(), "username", MAX_USERNAME);
         String displayName = requireText(request.displayName(), "displayName", MAX_DISPLAY_NAME);
         String password = requireText(request.password(), "password", null);
@@ -371,6 +373,7 @@ public class AdminUserService {
 
     @Transactional
     public AdminDtos.UserResponse replaceScopes(long userId, List<AdminDtos.UserScope> scopes) {
+        rlsContext.setCurrentUser();
         return replaceScopes(userId, scopes, currentUserId());
     }
 
@@ -407,14 +410,11 @@ public class AdminUserService {
 
                 if (scope.divisionId() != null) {
                     divisionId = requireDivision(scope.divisionId());
-                    wingId = jdbcTemplate.queryForObject(
-                            "SELECT wing_id FROM public.divisions WHERE id = ?",
-                            Long.class,
-                            divisionId
-                    );
                 } else if (scope.wingId() != null) {
                     wingId = requireWing(scope.wingId());
-                } else if (!isOrgScoped(scope.roleId())) {
+                } else if (needsNoScope(scope.roleId())) {
+                    // organization-wide and self-service roles carry no scope
+                } else {
                     throw new ResponseStatusException(
                             HttpStatus.BAD_REQUEST,
                             "A wing or division role needs a wing or division scope"
@@ -486,6 +486,8 @@ public class AdminUserService {
 
     @Transactional
     public void resetPassword(long userId, String password) {
+        rlsContext.setCurrentUser();
+
         String value = requireText(password, "password", null);
 
         if (value.length() < MIN_PASSWORD) {
@@ -809,9 +811,9 @@ public class AdminUserService {
         ));
     }
 
-    private boolean isOrgScoped(long roleId) {
+    private boolean needsNoScope(long roleId) {
         String maxScope = maxScopeOf(roleId);
-        return maxScope != null && "ORG".equals(maxScope);
+        return "ORG".equals(maxScope) || "SELF".equals(maxScope);
     }
 
     private String maxScopeOf(long roleId) {
