@@ -75,6 +75,7 @@ export default function AuditTrail({ onSessionExpired, compact = false }) {
       label: 'User',
       render: (row) => row.username || (row.userId ? `User #${row.userId}` : '—'),
     },
+    { key: 'ipAddress', label: 'IP address', render: row => row.ipAddress || 'Not recorded' },
     { key: 'action', label: 'Action', render: (row) => humanizeStatus(row.action) },
     { key: 'entityType', label: 'Module / record type', render: (row) => humanizeStatus(row.entityType) },
     { key: 'entityId', label: 'Record ID' },

@@ -93,9 +93,18 @@ public class SalaryStatementController {
                 ContentDisposition.attachment().filename(file.fileName()).build()
         );
         headers.setContentLength(file.content().length);
+        headers.setCacheControl("no-store");
 
         return ResponseEntity.ok()
                 .headers(headers)
                 .body(file.content());
     }
+    @GetMapping("/api/statements/bulk")
+    @PreAuthorize("hasAuthority('statement.download') and (hasAuthority('payslip.download_bulk') or hasAuthority('export.download'))")
+    public ResponseEntity<byte[]> bulk(@RequestParam long periodId,
+            @RequestParam(required = false) Long divisionId, @RequestParam String format) {
+        return SSGA_Backend.reports.ReportExport.response("salary-statements-" + periodId, format,
+                salaryStatementService.bulk(periodId, divisionId, format));
+    }
+
 }

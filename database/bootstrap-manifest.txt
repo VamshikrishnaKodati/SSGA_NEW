@@ -30,6 +30,7 @@ seed_reference_identity.sql
 29_payroll_batch_optimistic_version.sql
 30_import_job_progress.sql
 31_employee_master_and_components_import.sql
+32_add_password_reset_tokens.sql
 34_import_srs_flow.sql
 38_assignable_import_users.sql
 39_allow_uploader_submit.sql
@@ -51,6 +52,7 @@ seed_reference_identity.sql
 57_import_rejection_visibility.sql
 58_import_temp_hrms_allocator.sql
 59_payroll_review_version_and_sources.sql
+60_audit_request_context.sql
 #
 # Deliberately excluded:
 #   02..14                        contained in 01_schema.sql
@@ -61,7 +63,5 @@ seed_reference_identity.sql
 #   44_bind_division_scopes.sql, 46_bind_remaining_scopes.sql
 #                                 bind the demo accounts above; no-op on empty
 #   36/37_sync_hmwssb_*.sql       mirror existing HMWSSB data; not on empty
-#   32_add_password_reset_tokens.sql
-#                                 never installed in the current schema
 #   repair_demo_org_admin_scope.sql
 #                                 demo repair only

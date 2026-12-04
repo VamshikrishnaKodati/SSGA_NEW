@@ -425,6 +425,11 @@
   color: var(--accent, #064734);
 }
 
+.module-button.ghost:hover:not(:disabled) {
+  background: var(--accent-soft, #e0ffc2);
+  color: var(--accent, #064734);
+}
+
 .module-button.danger {
   background: var(--danger-700, #b93a34);
 }
@@ -1758,3 +1763,34 @@
 .report-comparison-bar.deductions { background: #9a6208; }
 .dashboard-record-list { display: grid; gap: 10px; }
 .dashboard-record-list > div { padding: 10px 0; border-bottom: 1px solid var(--border); }
+
+.payroll-new-run {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.payroll-batch-handoff {
+  margin: 0;
+  color: var(--text-primary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.payroll-generation-readiness {
+  margin-top: 16px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.payroll-generation-readiness details {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.payroll-generation-readiness summary {
+  min-height: 44px;
+  padding: 10px 0;
+  cursor: pointer;
+  font-weight: 600;
+}

@@ -35,8 +35,8 @@ async function openBatch(user, id, period = 1) {
   await user.page.locator('#payroll-division-select').selectOption('1')
   await user.page.getByRole('button', { name: 'Load batches', exact: true }).click()
   await user.page.getByRole('row').filter({ has: user.page.getByRole('cell', { name: '#' + id, exact: true }) })
-    .getByRole('button', { name: 'Open', exact: true }).click()
-  await expect(user.page.getByRole('heading', { name: new RegExp(`^Batch #${id} `) })).toBeVisible()
+    .getByRole('button', { name: 'Open batch', exact: true }).click()
+  await expect(user.page.getByRole('heading', { name: new RegExp(`^Payroll batch #${id} `) })).toBeVisible()
 }
 
 function proveCalculation(detail) {
@@ -253,8 +253,8 @@ test('CAL-01/04/07 WF-01..08: exact baseline, independent handoffs, rollback, si
     await expect(finalizer.page.getByRole('button', { name: 'Finalize & lock payroll', exact: true })).toBeVisible()
     expect(sql(`SELECT count(*) FROM salary_statements`)).toBe('0')
 
-    // Block the audit write, then cancel it before commit to prove atomic rollback.
-    lock = spawn('psql', ['-X', '-w', '-d', process.env.SSGA_TEST_DB_URL, '-c', 'BEGIN; LOCK TABLE audit_logs IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(90); ROLLBACK;'], { stdio: 'ignore', env: { ...process.env, PGAPPNAME: 'payroll-proof-lock' } })
+    // Block audit writes while allowing status reads, then cancel before commit to prove atomic rollback.
+    lock = spawn('psql', ['-X', '-w', '-d', process.env.SSGA_TEST_DB_URL, '-c', 'BEGIN; LOCK TABLE audit_logs IN SHARE MODE; SELECT pg_sleep(90); ROLLBACK;'], { stdio: 'ignore', env: { ...process.env, PGAPPNAME: 'payroll-proof-lock' } })
     await expect.poll(() => sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='payroll-proof-lock' AND wait_event='PgSleep'")).toBe('1')
     const pending = send(finalizer.api, 'POST', `/payroll/batches/${id}/finalize`, { data: { confirmed: true, version: detail.version } })
     await expect.poll(() => sql("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND usename='ssga_app' AND wait_event_type='Lock' AND query LIKE '%write_audit_log%'")).toBe('1')

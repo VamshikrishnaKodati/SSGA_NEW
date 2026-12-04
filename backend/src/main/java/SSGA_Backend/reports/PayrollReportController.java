@@ -1,10 +1,7 @@
 package SSGA_Backend.reports;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,22 +34,12 @@ public class PayrollReportController {
     @GetMapping(value = "/division-summary.csv", produces = "text/csv")
     @PreAuthorize(
             "hasRole('SYS_ADMIN') "
-            + "or hasAuthority('export.download')"
+            + "or (hasAuthority('report.view') and hasAuthority('export.download'))"
     )
     public ResponseEntity<byte[]> divisionSummaryCsv(
             @RequestParam(required = false) Long periodId
     ) {
-        List<DivisionSummaryRow> rows = reportService.divisionSummary(periodId);
-
-        byte[] body = PayrollReportService.toCsv(rows)
-                .getBytes(StandardCharsets.UTF_8);
-
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"division-summary.csv\"")
-                .contentType(new MediaType("text", "csv",
-                        StandardCharsets.UTF_8))
-                .body(body);
+        return ReportExport.response("division-summary", "csv", reportService.summaryExport(periodId, "division", "csv"));
     }
 
     @GetMapping("/employees/{employeeId}/history")
@@ -65,4 +52,38 @@ public class PayrollReportController {
     ) {
         return ResponseEntity.ok(reportService.employeeHistory(employeeId));
     }
+    @GetMapping("/employees/{employeeId}/revisions")
+    @PreAuthorize("hasAuthority('report.view') or hasRole('SYS_ADMIN')")
+    public List<PayrollReportService.RevisionRow> employeeRevisions(@PathVariable long employeeId) {
+        return reportService.employeeRevisions(employeeId);
+    }
+
+    @GetMapping("/{scope}-summary/export")
+    @PreAuthorize("(hasAuthority('report.view') and hasAuthority('export.download')) or hasRole('SYS_ADMIN')")
+    public ResponseEntity<byte[]> summaryExport(@PathVariable String scope,
+            @RequestParam(required = false) Long periodId, @RequestParam String format) {
+        if (!List.of("division", "wing").contains(scope)) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "Choose division or wing.");
+        return ReportExport.response(scope + "-summary", format, reportService.summaryExport(periodId, scope, format));
+    }
+
+    @GetMapping("/data-quality")
+    @PreAuthorize("hasAuthority('employee.view') and hasAuthority('payroll.view') and hasAuthority('report.view')")
+    public List<PayrollReportService.QualityCheck> dataQuality() { return reportService.dataQuality(); }
+
+    @GetMapping("/employees/{employeeId}/{kind}/export")
+    @PreAuthorize("(hasAuthority('report.view') and hasAuthority('export.download')) or hasRole('SYS_ADMIN')")
+    public ResponseEntity<byte[]> employeeExport(@PathVariable long employeeId, @PathVariable String kind, @RequestParam String format) {
+        if (!List.of("history", "revisions").contains(kind)) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "Choose history or revisions.");
+        return ReportExport.response("employee-" + employeeId + "-" + kind, format,
+                reportService.employeeExport(employeeId, kind.equals("revisions"), format));
+    }
+
+    @GetMapping("/monthly-summary/export")
+    @PreAuthorize("(hasAuthority('report.view') and hasAuthority('export.download')) or hasRole('SYS_ADMIN')")
+    public ResponseEntity<byte[]> monthlyExport(@RequestParam String format) {
+        return ReportExport.response("monthly-summary", format, reportService.monthlyExport(format));
+    }
+
 }

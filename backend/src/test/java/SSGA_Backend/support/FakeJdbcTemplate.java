@@ -106,6 +106,11 @@ public class FakeJdbcTemplate extends JdbcTemplate {
     }
 
     @Override
+    public <T> List<T> query(String sql, RowMapper<T> rowMapper) {
+        return query(sql, rowMapper, new Object[0]);
+    }
+
+    @Override
     public <T> List<T> query(String sql, RowMapper<T> rowMapper, Object... args) {
         executed.add(sql);
         calls.add(sql + " " + java.util.Arrays.toString(args));

@@ -29,6 +29,14 @@ public class PayrollController {
         this.payrollWorkflowService = payrollWorkflowService;
     }
 
+    @GetMapping("/generation-readiness")
+    @PreAuthorize("hasRole('SYS_ADMIN') or hasAuthority('payroll.prepare')")
+    public ResponseEntity<PayrollGenerationReadinessResponse> generationReadiness(
+            @RequestParam long periodId, @RequestParam long divisionId,
+            @RequestParam(defaultValue = "MONTHLY") String runType) {
+        return ResponseEntity.ok(payrollBatchService.generationReadiness(periodId, divisionId, runType));
+    }
+
     @PostMapping("/generate")
     @PreAuthorize(
             "hasRole('SYS_ADMIN') "

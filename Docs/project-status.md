@@ -1,3 +1,5 @@
+> **Current development update ? 4 December 2026:** the requested 16-item implementation/review is recorded in [requirements-matrix.md](requirements-matrix.md#requested-16-item-implementation-register--4-december-2026) and the final section of [integration-testing.md](integration-testing.md). Core feature changes and the new 4,000-employee release checks pass. Four existing SELF links and legacy import provenance still require owner decisions. Deployment was explicitly deferred by the user. The November 26 status below is historical.
+
 # Project status - 26 November 2026
 
 ## Existing application

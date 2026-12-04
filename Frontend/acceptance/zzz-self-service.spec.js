@@ -66,6 +66,6 @@ test('New user requires a linked employee for SELF and retains Wing/Division sel
     expect(sql("SELECT employee_id FROM users WHERE username='it_created_self'")).toBe(String(employeeId))
     expect(sql('SELECT count(*) FROM employee_salary_values')).toBe(salariesBefore)
     await expect(form).toHaveCount(0)
-    await expect(page.getByText('Created it_created_self', { exact: true })).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'Created it_created_self' })).toBeVisible()
   } finally { await context.close() }
 })

@@ -20,7 +20,7 @@ export default defineConfig([
   },
   {
     // Playwright specs run in Node, not the browser.
-    files: ['tests/**/*.js', 'integration/**/*.js', 'acceptance/**/*.js', 'staging/**/*.js', '*.config.js'],
+    files: ['tests/**/*.js', 'integration/**/*.js', 'acceptance/**/*.js', 'release/**/*.js', 'staging/**/*.js', '*.config.js'],
     languageOptions: {
       globals: globals.node,
     },

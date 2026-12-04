@@ -156,6 +156,9 @@ public class SalaryStatementService {
         Transaction transaction = requireTransaction(current.transactionId());
         Batch batch = requireFinalizedBatch(batchIdOf(current.transactionId()));
 
+        current = requireStatement(statementId);
+        if (!ISSUED.equals(current.status())) throw new ResponseStatusException(
+                HttpStatus.CONFLICT, "The statement was already superseded. Refresh before reissuing.");
         supersede(current.id());
 
         int version = nextVersion(current.transactionId());
@@ -239,12 +242,123 @@ public class SalaryStatementService {
         requireReadAccess(row, true);
         audit(row.id(), "STATEMENT_DOWNLOAD", row.statementNo(), null);
 
-        Map<?, ?> payload = jsonMapper.readValue(row.payload(), Map.class);
-        byte[] content = renderPdf(payload);
+        byte[] content = statementPdf(row);
 
         return new StatementFile(
                 content, row.statementNo() + ".pdf", sha256(content)
         );
+    }
+
+    @Transactional(transactionManager = "dataSourceTransactionManager", rollbackFor = Exception.class)
+    public byte[] bulk(long periodId, Long divisionId, String format) {
+        if (!List.of("zip", "pdf", "xlsx").contains(format)) throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "Choose zip, pdf or xlsx.");
+        rlsContext.setCurrentUser();
+        List<StatementRow> rows = jdbcTemplate.query(SELECT_STATEMENTS + """
+                WHERE s.period_id = ? AND s.status = 'ISSUED'
+                  AND (?::bigint IS NULL OR s.division_id = ?::bigint)
+                  AND EXISTS (SELECT 1 FROM public.payroll_batches b
+                              WHERE b.id = t.payroll_batch_id AND b.status = 'FINALIZED')
+                ORDER BY s.employee_id, s.transaction_id, s.id
+                LIMIT 4001
+                """, statementMapper(), periodId, divisionId, divisionId);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No issued statements in the selected scope.");
+        if (rows.size() > 4000) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Choose a smaller Division or period selection (maximum 4000 statements).");
+        for (var row : rows) requireReadAccess(row, true);
+        var output = new java.io.ByteArrayOutputStream();
+        long inputBytes = 0;
+        try {
+            if (format.equals("xlsx")) {
+                var codes = new java.util.LinkedHashSet<String>();
+                List<Map<?, ?>> payloads = new ArrayList<>();
+                for (var row : rows) {
+                    inputBytes += row.payload().getBytes(StandardCharsets.UTF_8).length;
+                    requireBulkSize(inputBytes);
+                    Map<?, ?> payload = jsonMapper.readValue(row.payload(), Map.class);
+                    payloads.add(payload);
+                    for (String category : List.of("earnings", "deductions"))
+                        for (Object entry : (List<?>) payload.get(category)) codes.add(String.valueOf(((Map<?, ?>) entry).get("code")));
+                }
+                var headers = new ArrayList<>(List.of("Statement", "Employee ID", "Employee name", "Period", "Gross", "Deductions", "Net"));
+                headers.addAll(codes);
+                List<List<?>> values = new ArrayList<>();
+                for (int i = 0; i < rows.size(); i++) {
+                    var row = rows.get(i); var payload = payloads.get(i);
+                    var employee = (Map<?, ?>) payload.get("employee");
+                    var period = (Map<?, ?>) payload.get("period");
+                    var totals = (Map<?, ?>) payload.get("totals");
+                    List<Object> value = new ArrayList<>(java.util.Arrays.asList(row.statementNo(), employee.get("hrms_id"),
+                            employee.get("name"), period.get("label"), decimal(totals.get("gross")),
+                            decimal(totals.get("deductions")), decimal(totals.get("net"))));
+                    Map<String, Object> components = new LinkedHashMap<>();
+                    for (String category : List.of("earnings", "deductions"))
+                        for (Object entry : (List<?>) payload.get(category)) {
+                            var line = (Map<?, ?>) entry; components.put(String.valueOf(line.get("code")), decimal(line.get("amount")));
+                        }
+                    for (var code : codes) value.add(components.get(code));
+                    values.add(value);
+                }
+                output.write(SSGA_Backend.reports.ReportExport.render("Issued salary statements", headers, values, "xlsx"));
+            } else if (format.equals("zip")) {
+                try (var zip = new java.util.zip.ZipOutputStream(output)) {
+                    for (var row : rows) {
+                        byte[] pdf = statementPdf(row);
+                        inputBytes += pdf.length; requireBulkSize(inputBytes);
+                        zip.putNextEntry(new java.util.zip.ZipEntry("statement-" + row.id() + "-v" + row.version() + ".pdf"));
+                        zip.write(pdf); zip.closeEntry();
+                    }
+                }
+            } else {
+                var doc = new org.openpdf.text.Document();
+                var copy = new org.openpdf.text.pdf.PdfCopy(doc, output);
+                doc.open();
+                try {
+                    for (var row : rows) {
+                        byte[] pdf = statementPdf(row);
+                        inputBytes += pdf.length; requireBulkSize(inputBytes);
+                        var reader = new org.openpdf.text.pdf.PdfReader(pdf);
+                        try {
+                            for (int page = 1; page <= reader.getNumberOfPages(); page++) copy.addPage(copy.getImportedPage(reader, page));
+                            copy.freeReader(reader);
+                        } finally { reader.close(); }
+                    }
+                } finally { doc.close(); }
+            }
+        } catch (IOException | org.openpdf.text.DocumentException e) {
+            throw new IllegalStateException("Unable to package statements.", e);
+        }
+        requireBulkSize(output.size());
+        for (var row : rows) audit(row.id(), "STATEMENT_DOWNLOAD", row.statementNo(), "bulk " + format);
+        return output.toByteArray();
+    }
+
+    private byte[] statementPdf(StatementRow row) {
+        byte[] content = null;
+        if (row.fileKey() != null && !row.fileKey().isBlank()) {
+            Path file = storageRoot.resolve(row.fileKey()).normalize();
+            if (!file.startsWith(storageRoot)) throw new IllegalStateException("Invalid statement storage path.");
+            try {
+                if (Files.isRegularFile(file)) {
+                    requireBulkSize(Files.size(file));
+                    if (!file.toRealPath().startsWith(storageRoot.toRealPath())) throw new IllegalStateException("Invalid statement storage path.");
+                    content = Files.readAllBytes(file);
+                }
+            } catch (IOException e) { throw new UncheckedIOException(e); }
+        }
+        if (content == null) content = renderPdf(jsonMapper.readValue(row.payload(), Map.class));
+        if (row.fileSha256() != null && !sha256(content).equalsIgnoreCase(row.fileSha256())) {
+            throw new IllegalStateException("The stored salary statement checksum does not match.");
+        }
+        return content;
+    }
+
+    private static java.math.BigDecimal decimal(Object value) {
+        return value == null ? null : new java.math.BigDecimal(value.toString());
+    }
+
+    private static void requireBulkSize(long bytes) {
+        if (bytes > 128L * 1024 * 1024) throw new ResponseStatusException(
+                HttpStatus.PAYLOAD_TOO_LARGE, "Narrow the statement selection (maximum 128 MB).");
     }
 
     private SalaryStatementResponse issue(
@@ -406,6 +520,7 @@ public class SalaryStatementService {
                 JOIN public.payroll_periods p ON p.id = b.period_id
                 LEFT JOIN public.divisions d ON d.id = b.division_id
                 WHERE b.id = ?
+                FOR UPDATE OF b
                 """,
                 (rs, rowNum) -> new Batch(
                         rs.getLong("id"),
@@ -590,7 +705,8 @@ public class SalaryStatementService {
         jdbcTemplate.update(
                 """
                 UPDATE public.salary_statements
-                SET status = 'SUPERSEDED'
+                SET status = 'SUPERSEDED', withdrawn_at = now(),
+                    withdrawn_reason = 'Superseded by a replacement statement'
                 WHERE id = ? AND status = 'ISSUED'
                 """,
                 statementId

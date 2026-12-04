@@ -348,6 +348,9 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
   const [batchPage, setBatchPage] = useState(1)
   const [batchesLoaded, setBatchesLoaded] = useState(false)
   const [scopeSummary, setScopeSummary] = useState(null)
+  const [generationReadiness, setGenerationReadiness] = useState(null)
+  const [generationChecking, setGenerationChecking] = useState(false)
+  const [generationError, setGenerationError] = useState('')
   const [scopeSummaryError, setScopeSummaryError] = useState('')
   const [summaryLoading, setSummaryLoading] = useState(false)
   const [selected, setSelected] = useState(null)
@@ -462,6 +465,10 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
     visibleDivisions,
   )
   const [generateRunType, setGenerateRunType] = useState('MONTHLY')
+  const generationReady = generationReadiness?.ready === true
+    && String(generationReadiness.periodId) === String(periodId)
+    && String(generationReadiness.divisionId) === String(divisionId)
+    && generationReadiness.runType === generateRunType
   const duplicateBatch = generateRunType === 'SUPPLEMENTARY'
     ? false
     : hasMonthlyBatch(batches, periodId, divisionId)
@@ -505,6 +512,8 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
   const isMaker = selected && selected.makerId === user.userId
 
   function resetBatchState() {
+    setGenerationReadiness(null)
+    setGenerationError('')
     setBatches([])
     setBatchesLoaded(false)
     setScopeSummary(null)
@@ -553,6 +562,8 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       return
     }
 
+    setGenerationReadiness(null)
+    setGenerationError('')
     setLoading(true)
     setSummaryLoading(true)
     setScopeSummary(null)
@@ -587,6 +598,33 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
 
     setLoading(false)
     setSummaryLoading(false)
+  }
+
+  async function checkGenerationReadiness() {
+    if (!validScope || !processableScope || !batchesLoaded || generationChecking) return
+    setGenerationChecking(true)
+    setGenerationReadiness(null)
+    setGenerationError('')
+    try {
+      setGenerationReadiness(await payrollApi.generationReadiness(periodId, divisionId, generateRunType))
+    } catch (requestError) {
+      handleError(requestError, setGenerationError, onSessionExpired)
+    } finally {
+      setGenerationChecking(false)
+    }
+  }
+
+  async function retryScopeSummary() {
+    if (!validScope || summaryLoading) return
+    setSummaryLoading(true)
+    setScopeSummaryError('')
+    try {
+      setScopeSummary(await periodApi.scopeSummary(selectedPeriod.id, selectedDivision.id))
+    } catch (requestError) {
+      handleError(requestError, setScopeSummaryError, onSessionExpired)
+    } finally {
+      setSummaryLoading(false)
+    }
   }
 
   async function loadDetail(batchId) {
@@ -848,6 +886,10 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       setError('Load batches first so an existing monthly batch can be checked.')
       return
     }
+    if (!generationReady || generationChecking || !scopeSummary || scopeSummaryError || summaryLoading) {
+      setError('Check employee and component readiness before generating salary.')
+      return
+    }
     if (duplicateBatch) {
       setError('A monthly batch already exists for this period and division.')
       return
@@ -1071,7 +1113,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
   function renderSummary() {
     if (summaryLoading) return <p className="muted-text">Loading authorized scope summary…</p>
     if (scopeSummaryError) {
-      return <Alert kind="error">Scope summary could not be loaded: {scopeSummaryError}</Alert>
+      return <Alert kind="error">Readiness check could not be loaded: {scopeSummaryError} <button type="button" className="module-button ghost" onClick={retryScopeSummary}>Retry readiness check</button></Alert>
     }
     if (!scopeSummary) {
       return <p className="muted-text">Load batches to retrieve verified employee and batch summary data.</p>
@@ -1085,14 +1127,16 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
           <small>In the selected authorized division</small>
         </div>
         <div className="payroll-summary-card">
-          <span>Active and eligible</span>
-          <strong>{scopeSummary.activeEligibleEmployees}</strong>
-          <small>Active with effective salary values for this period</small>
+          <span>Employees included in run</span>
+          <strong>{selected?.employeeCount ?? generationReadiness?.employeeCount ?? 'Not checked'}</strong>
+          <small>Fetched using the same employee selection rules as generation</small>
         </div>
         <div className="payroll-summary-card">
-          <span>Inactive or excluded</span>
-          <strong>{scopeSummary.inactiveOrExcludedEmployees}</strong>
-          <small>Not eligible under current payroll generation rules</small>
+          <span>Excluded from this run</span>
+          <strong>{selected || generationReadiness
+            ? scopeSummary.totalEmployees - (selected?.employeeCount ?? generationReadiness.employeeCount)
+            : 'Not checked'}</strong>
+          <small>Employees outside the selected run's generation rules</small>
         </div>
         <div className="payroll-summary-card">
           <span>Most recent batch</span>
@@ -1158,7 +1202,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       <div className="payroll-batch-detail">
         <div className="section-heading">
           <div>
-            <h4>Batch #{selected.batchId} · {selected.divisionName || selected.divisionId}</h4>
+            <h4>Payroll batch #{selected.batchId} · {selected.divisionName || selected.divisionId}</h4>
             <p>
               {selected.periodLabel} · {selected.runType} #{selected.runNo} ·{' '}
               <StatusChip status={selected.status} />
@@ -1166,6 +1210,30 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
           </div>
           {renderBatchActions(selected)}
         </div>
+
+        <p className="payroll-batch-handoff">
+          <strong>{selected.status === 'APPROVED'
+            ? `Approved${selected.checkerName ? ` by ${selected.checkerName}` : ''} \u00b7 Finalization pending`
+            : payrollBatchStatusLabel(selected.status)}</strong>
+          {' \u00b7 '}{nextAction}
+        </p>
+
+        <ol className="payroll-workflow-stepper" aria-label="Payroll workflow">
+          {workflow.map((step) => (
+            <li key={step.number} className={`payroll-workflow-step ${step.state}${activeStage === step.number ? ' active' : ''}`}>
+              <button
+                type="button"
+                onClick={() => moveToStage(step.number)}
+                disabled={!canOpenStage(step.number)}
+                aria-current={activeStage === step.number ? 'step' : undefined}
+                title={canOpenStage(step.number) ? step.title : 'Complete the previous required selection first'}
+              >
+                <span className="payroll-step-number">{step.number}</span>
+                <span className="payroll-step-label">{step.title}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
 
         <section className="totals-row" aria-label="Payroll batch summary">
           <div><span>Gross salary</span><strong>{formatAmount(selected.grossTotal)}</strong></div>
@@ -1633,12 +1701,11 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
     )
   }
 
-  function renderStage() {
-    if (activeStage === 1) {
+  function renderStage(stage = activeStage) {
+    if (stage === 1) {
       return (
         <>
-          {renderSummary()}
-          <div className="payroll-batch-toolbar">
+          {batchesLoaded && <div className="payroll-batch-toolbar">
             <label className="form-field payroll-search-field" htmlFor="batch-search">
               <span>Search batches</span>
               <input
@@ -1658,7 +1725,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                 {searchedBatches.length} batch{searchedBatches.length === 1 ? '' : 'es'} in this division
               </span>
             )}
-          </div>
+          </div>}
 
           {loading ? (
             <p className="muted-text">Loading batches…</p>
@@ -1673,7 +1740,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
               <p>
                 {batches.length
                   ? 'Clear or adjust the search to see batches.'
-                  : 'If this period is open and the division is active, continue from Generate salary.'}
+                  : 'Use the new run section below to check readiness for an open period.'}
               </p>
             </div>
           ) : (
@@ -1684,7 +1751,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                     <tr>
                       <th>Batch number</th><th>Division</th><th>Run type</th>
                       <th>Employees</th><th>Gross salary</th><th>Deductions</th>
-                      <th>Net salary</th><th>Status</th><th>Actions</th>
+                      <th>Net salary</th><th>Status</th><th>Last decision</th><th>Next action</th><th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1702,6 +1769,14 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                         <td className="amount">{formatAmount(batch.deductionTotal)}</td>
                         <td className="amount">{formatAmount(batch.netTotal)}</td>
                         <td><StatusChip status={batch.status} /></td>
+                        <td>{batch.checkerName && ['APPROVED', 'REJECTED', 'FINALIZED'].includes(batch.status) ? batch.checkerName : 'Open batch for decision history'}</td>
+                        <td>{{
+                          APPROVED: 'Finalization pending',
+                          REJECTED: 'Review and correct',
+                          FINALIZED: 'View statements',
+                          SUBMITTED: 'Awaiting approval',
+                          UNDER_REVIEW: 'Awaiting approval',
+                        }[batch.status] || 'Review and verify'}</td>
                         <td>
                           <button
                             type="button"
@@ -1711,7 +1786,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                               loadDetail(batch.batchId)
                             }}
                           >
-                            Open
+                            Open batch
                           </button>
                         </td>
                       </tr>
@@ -1748,7 +1823,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       )
     }
 
-    if (activeStage === 2) {
+    if (stage === 2) {
       return (
         <div className="payroll-stage-content">
           <h4>Readiness check</h4>
@@ -1762,7 +1837,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       )
     }
 
-    if (activeStage === 3) {
+    if (stage === 3) {
       return (
         <div className="payroll-stage-content">
           <h4>Generate salary</h4>
@@ -1796,8 +1871,12 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                 <span>Run type</span>
                 <select
                   value={generateRunType}
-                  onChange={(event) => setGenerateRunType(event.target.value)}
-                  disabled={busy}
+                  onChange={(event) => {
+                    setGenerateRunType(event.target.value)
+                    setGenerationReadiness(null)
+                    setGenerationError('')
+                  }}
+                  disabled={busy || generationChecking}
                 >
                   <option value="MONTHLY">MONTHLY — regular salary</option>
                   <option value="SUPPLEMENTARY">SUPPLEMENTARY — held rows and arrears</option>
@@ -1809,7 +1888,12 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                   row actions on a batch; finalized batches are never recalculated.
                 </p>
               )}
-              <button className="module-button" type="submit" disabled={busy || duplicateBatch || !batchesLoaded}>
+              <button type="button" className="module-button ghost"
+                onClick={checkGenerationReadiness}
+                disabled={busy || generationChecking || summaryLoading || !scopeSummary || !!scopeSummaryError || duplicateBatch}>
+                {generationChecking ? 'Checking employees and components…' : generationError ? 'Retry employee readiness' : generationReadiness ? 'Recheck readiness' : 'Check readiness'}
+              </button>
+              <button className="module-button" type="submit" disabled={busy || duplicateBatch || !batchesLoaded || summaryLoading || !scopeSummary || !!scopeSummaryError || generationChecking || !generationReady}>
                 {busy ? 'Generating…' : `Generate ${generateRunType.toLowerCase()} salary batch`}
               </button>
             </form>
@@ -1818,7 +1902,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       )
     }
 
-    if (activeStage === 4) {
+    if (stage === 4) {
       return (
         <div className="payroll-stage-content">
           <h4>Verify &amp; review</h4>
@@ -1827,7 +1911,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       )
     }
 
-    if (activeStage === 5) {
+    if (stage === 5) {
       return (
         <div className="payroll-stage-content">
           <h4>Submit for approval</h4>
@@ -1836,7 +1920,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       )
     }
 
-    if (activeStage === 6) {
+    if (stage === 6) {
       return (
         <div className="payroll-stage-content">
           <h4>Approval</h4>
@@ -1847,7 +1931,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
             </p>
           )}
           {permissions.can('payroll.approve') && onNavigate && (
-            <button type="button" className="module-button ghost" onClick={() => onNavigate('approvals')}>
+            <button type="button" className="module-button ghost" onClick={() => onNavigate(selected ? `approvals?batchId=${selected.batchId}` : 'approvals')}>
               Open approval inbox
             </button>
           )}
@@ -1855,7 +1939,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
       )
     }
 
-    if (activeStage === 7) {
+    if (stage === 7) {
       return (
         <div className="payroll-stage-content">
           <h4>Finalize &amp; lock payroll</h4>
@@ -1893,28 +1977,11 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
 
   return (
     <div className="module-body payroll-workspace">
-      <ol className="payroll-workflow-stepper" aria-label="Payroll workflow">
-        {workflow.map((step) => (
-          <li key={step.number} className={`payroll-workflow-step ${step.state}${activeStage === step.number ? ' active' : ''}`}>
-            <button
-              type="button"
-              onClick={() => moveToStage(step.number)}
-              disabled={!canOpenStage(step.number)}
-              aria-current={activeStage === step.number ? 'step' : undefined}
-              title={canOpenStage(step.number) ? step.title : 'Complete the previous required selection first'}
-            >
-              <span className="payroll-step-number">{step.number}</span>
-              <span className="payroll-step-label">{step.title}</span>
-            </button>
-          </li>
-        ))}
-      </ol>
-
-      <section className="payroll-selection-card" aria-labelledby="payroll-scope-title">
+      {!selected && <section className="payroll-selection-card" aria-labelledby="payroll-scope-title">
         <div className="payroll-card-heading">
           <div>
-            <h3 id="payroll-scope-title">Payroll period</h3>
-            <p>Choose the payroll period and organization scope.</p>
+            <h3 id="payroll-scope-title">Payroll batches</h3>
+            <p>Select an authorized division to load payroll batches.</p>
           </div>
           <StatusChip status={periodStatus || 'UNSELECTED'} />
         </div>
@@ -1932,7 +1999,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                   id="payroll-period-select"
                   value={periodId}
                   onChange={(event) => handlePeriodChange(event.target.value)}
-                  disabled={referenceLoading || !!selected}
+                  disabled={referenceLoading || generationChecking || !!selected}
                 >
                   <option value="">Select an existing period</option>
                   {periods.map((period) => (
@@ -1950,7 +2017,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                     id="payroll-wing-select"
                     value={wingId}
                     onChange={(event) => handleWingChange(event.target.value)}
-                    disabled={!selectedPeriod || !!selected}
+                    disabled={!selectedPeriod || generationChecking || !!selected}
                   >
                     <option value="">All authorized wings</option>
                     {wingOptions.map((wing) => (
@@ -1970,7 +2037,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                     resetBatchState()
                     setActiveStage(1)
                   }}
-                  disabled={!selectedPeriod || visibleDivisions.length === 0 || !!selected}
+                  disabled={!selectedPeriod || visibleDivisions.length === 0 || generationChecking || !!selected}
                 >
                   <option value="">Select an authorized division</option>
                   {visibleDivisions.map((division) => (
@@ -1985,7 +2052,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
                 type="button"
                 className="module-button payroll-load-button"
                 onClick={loadBatches}
-                disabled={loading || referenceLoading || !validScope || !!selected}
+                disabled={loading || referenceLoading || generationChecking || !validScope || !!selected}
                 title={!validScope ? 'Select a period and authorized division first' : 'Load batches and the selected scope summary'}
               >
                 {loading ? 'Loading…' : selected ? 'Batch selected' : 'Load batches'}
@@ -2015,21 +2082,52 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
             )}
           </>
         )}
-      </section>
+      </section>}
 
+      {selected && error && <Alert kind="error">{error}</Alert>}
+      {selected && message && <Alert kind="success">{message}</Alert>}
       <section className="payroll-stage-card" aria-labelledby="payroll-stage-title">
         <div className="payroll-stage-card-heading">
           <div>
-            <h3 id="payroll-stage-title">{workflow[activeStage - 1]?.title}</h3>
+            <h3 id="payroll-stage-title">{selected ? workflow[activeStage - 1]?.title : 'Batches in this division'}</h3>
           </div>
           {activeStage === 3 && duplicateBatch && (
             <StatusChip status="DUPLICATE" />
           )}
         </div>
 
-        {renderStage()}
+        {selected ? renderStage() : renderStage(1)}
+        {!selected && batchesLoaded && canGenerate && processableScope && (
+          <section className="payroll-new-run" aria-label="New payroll run">
+            <h4>New payroll run</h4>
+            {renderSummary()}
+            {renderStage(3)}
+            <section className="payroll-generation-readiness" aria-label="Employee readiness" aria-busy={generationChecking}>
+              {generationChecking ? <p role="status">Checking eligible employees and salary components…</p>
+                : generationError ? <Alert kind="error">Couldn’t load employee readiness: {generationError}</Alert>
+                : generationReadiness ? <>
+                  <p role="status"><strong>{generationReadiness.employeeCount} employees in the run</strong>
+                    {' \u00b7 '}{generationReady ? 'Ready to generate' : 'Readiness blocked'}
+                    {' \u00b7 '}{generationReadiness.affectedEmployees} employee{generationReadiness.affectedEmployees === 1 ? '' : 's'} affected</p>
+                  {generationReadiness.issues?.length > 0 && <ul>{generationReadiness.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+                  {generationReadiness.employees.map(employee => <details key={employee.employeeId}>
+                    <summary>{employee.name}{' \u00b7 '}{employee.hrmsId || employee.employeeCode}
+                      {' \u00b7 '}{employee.issues.length ? `${employee.issues.length} blocking issue${employee.issues.length === 1 ? '' : 's'}` : 'Inputs ready'}</summary>
+                    {employee.issues.length > 0 ? <>
+                      <ul>{employee.issues.map(issue => <li key={issue.componentCode}>
+                        <strong>{issue.componentCode}</strong>: {issue.message}
+                      </li>)}</ul>
+                      <p>Correct the input for this employee and payroll period, complete its approval workflow, then recheck readiness. No batch has been created by this check.</p>
+                      {onNavigate && <button type="button" className="module-button ghost"
+                        onClick={() => onNavigate(`imports?operation=EMPLOYEES_AND_MONTHLY_PAYROLL&periodId=${periodId}&divisionId=${divisionId}`)}>Fix inputs</button>}
+                    </> : <p>Salary inputs can be resolved for the selected period. Draft totals will be available after generation.</p>}
+                  </details>)}
+                </> : <p>Check readiness to fetch employees and identify missing component inputs before creating a batch.</p>}
+            </section>
+          </section>
+        )}
 
-        <div className="payroll-stage-navigation">
+        {selected && <div className="payroll-stage-navigation">
           <button
             type="button"
             className="module-button ghost"
@@ -2051,7 +2149,7 @@ function BatchesPanel({ permissions, user, onSessionExpired, onNavigate, initial
               Next: {workflow[nextStage - 1]?.title}
             </button>
           )}
-        </div>
+        </div>}
       </section>
     </div>
   )

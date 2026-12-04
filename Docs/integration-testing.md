@@ -434,3 +434,73 @@ The latest same-batch evidence and screenshots are retained under
 [Employee latest statement](screenshots/dashboard-employee-latest.png).
 The separate Vercel **ssga-web** project remains prepared, **not deployed**;
 its actual public-session/reload test is still blocked on staging provision.
+
+
+### Payroll Batches list and Batch Detail header (2026-12-03)
+
+The entry screen combines period, wing, division and Load batches. It hides the workflow tracker, Back/Next footer and search until appropriate: the tracker and workflow navigation belong to an opened batch, while search appears after batches load. Batch rows show status, the available reviewer and next action, and Open batch. Missing reviewer details direct the operator to the record history rather than inventing a decision.
+
+Opening a batch hides the scope selector and puts its ID, division, period, run type, status and next permitted action first. Approved batches show Finalization pending and retain the existing independent-finalizer eligibility and confirmation checks.
+
+Scope-summary failure preserves loaded batches. Retry readiness check reloads only that summary. Generation requires a loaded summary; monthly generation also requires eligible employees and no existing monthly batch. Closed periods retain historical batches without new-run controls.
+
+Validation: frontend lint and production build passed; 73 unit tests and 38 mocked dashboard/browser tests passed, including 1440px/375px layouts, independent readiness retry, eligible/zero-eligible new runs, historical closed periods and batch #37 direct finalization navigation. The build retains its existing chunk-size warning. No live payroll mutation or import-to-PDF run was performed for this UI change. The opened record retains its existing detailed workflow navigation; the proposed five-stage path and detail tabs are subsequent work.
+
+
+### Employee/component readiness before generation (2026-12-03)
+
+Payroll processing now fetches the actual eligible employee list with Check readiness before enabling Generate salary. The read-only `GET /api/payroll/batches/generation-readiness` endpoint uses the generation service's existing employee selection, effective salary-source loader and component resolver. It returns all unresolved components by employee, plus run-level blockers such as an existing monthly batch. It does not create a payroll batch, transactions, audit decisions or statements. Generation still independently validates current inputs at commit time.
+
+The frontend distinguishes unavailable readiness, blocked inputs and ready-to-generate inputs. Employee rows expand by mouse or keyboard to show component codes and correction guidance; Fix inputs opens the existing scoped import workflow. Recheck readiness is required after an approved correction, and changing period, division or run type clears the previous confirmation. The included count comes from the generation selection, including basic-pay-only employees and held/paid exclusions, rather than inferring eligibility from the old scope aggregate.
+
+Validation: 133 backend unit tests, 73 frontend unit tests, 40 dashboard/browser tests, lint and production build passed. The missing-INCOME_TAX scenario passed at 1440px and 375px, including loading failure/retry, explicit zero inputs, disabled generation, keyboard expansion, hover contrast and scope denial. Local backend and frontend API-proxy health both returned HTTP 200 after refreshing the backend.
+
+A real-backend run used disposable database `ssga_it_2c322b143a38`, with live JDBC/psql identity verified before tests. All three tests passed: the existing two role-dashboard handoff cases and a new two-employee readiness case. The latter confirmed one missing tax component, no committed payroll rows on failed generation, out-of-scope denial, an actual maker/checker/finalizer-approved salary-input correction, a successful recheck and exactly two generated employee transactions. The runner removed the disposable database. Test credentials stayed local and were not printed.
+
+The payroll/PDF proof's Open button selector was updated to Open batch. Its rollback fixture now holds an audit-table SHARE lock, which blocks audit writes while allowing status reads; the previous ACCESS EXCLUSIVE lock also blocked the status query that the test was intended to inspect.
+
+
+The final monetary/PDF rerun passed both cases on `ssga_it_a437c7f76438`: exact earnings/deductions/net, configured percentage rounding, required/optional inputs, excessive deductions, independent handoffs, rollback while audit writes are blocked, concurrent finalization with exactly one commit, frozen statement hashes and private employee PDF access. Backend/psql identity was verified and the database removed. Evidence is under `.integration.local/ssga_it_a437c7f76438/payroll-proof`. The logged denial from `reset_draft_payroll` is an expected negative permission test, not a failed proof.
+
+
+## Remaining 16-item development scope ? 4 December 2026
+
+The full SRS v1.0 was compared with current code. See [the current requirements register](requirements-matrix.md#requested-16-item-implementation-register--4-december-2026) for all 16 requested items and their limits. The user authorized implementation and verification and explicitly deferred deployment until development is finished. Existing uncommitted application work was preserved.
+
+Implemented: recorded employee revision reports; CSV/Excel/PDF for Division, Wing, organization, employee history, revisions and recent-month comparison; Wing exports matching their displayed aggregation; combined PDFs, individual-PDF ZIP and component-detail Excel from finalized/issued snapshots. Download paths retain scope checks, require appropriate permissions, bound output size/count, neutralize spreadsheet formulas and record export/download audit events.
+
+Account/session fixes: anonymous reset endpoints retain CSRF; unknown accounts receive generic success; token reset is atomic and rejects expired/reused tokens; the existing ten-character admin password minimum is reused. Existing sessions refresh account/assignment/permission state, so disabled/locked accounts or revoked assignments cannot retain access. User create/update/SELF assignment now requires a valid employee linkage. This does not configure email delivery or invent a failed-attempt lockout policy.
+
+Statement issuance/reissue uses the existing batch lock and immutable-statement supersession metadata. Stored PDFs are read only within the storage root, size-bounded and SHA-256 verified; corrupt or escaping files are refused. Missing files can be reconstructed from the frozen payload only if the recorded hash still matches. This preserves the historical bytes and avoids re-rendering thousands of PDFs during packaging.
+
+Verification outcomes:
+
+| Check | Actual result |
+|---|---|
+| Backend tests / packaging | 140 passed, zero failures/errors/skips; package succeeded |
+| Frontend unit / lint / build | 74 passed; lint/build passed; existing large-chunk warning remains |
+| Mocked browser regression | 50 passed, including new report formats, mobile layout, keyboard focus and bulk controls |
+| Python manifest/config checks | 7 passed; eight source-config checks true |
+| Real integration | 5 passed |
+| Real acceptance | 17 broad cases passed; two fixture/assertion failures corrected and both passed separately in the focused rerun |
+| Original salary workbook | Passed; exactly 10 salary values committed on disposable data |
+| Payroll/PDF proof | 2 passed: independent handoffs, amounts/rounding, effective dates, rollback, concurrency, private/frozen PDFs |
+| New release checks | 8 passed: revisions/scope, 18 report-format combinations, three bulk formats, reissue races, reset/lockout/deactivation, concurrent import/rollback/retry, data quality/audit privileges, revocation and load |
+| Source quality | READ ONLY transaction over local 120-employee dataset: five employee/salary checks returned zero findings; four existing SELF accounts lack employee links; 385 historical audits lack IP |
+| Local app | Backend and frontend API-proxy health returned HTTP 200 after update |
+
+The broad run used `ssga_it_548bcdd81d74`; the two corrected acceptance cases used `ssga_it_a692d8021e59`. New release/load proof used `ssga_it_5da324067f66`. Every run verified live JDBC and psql identity, used the real non-BYPASSRLS application role and removed its disposable database. Test builds now use private source/build directories, so the user's running development JAR is never replaced by a test package. Component IDs and employee eligibility in acceptance fixtures no longer depend on earlier cases. Historical failure logs remain available; no failed run is relabeled as a single successful broad run.
+
+### Measured 4,000-employee workload
+
+Six synthetic Wings, 50 Divisions, 4,000 employees, four concurrent sessions and 32 mixed read requests. Monthly generation took **98.760 s**; verification/approval/finalization/individual statement phase **128.726 s**. Reads: p50 **594 ms**, p95 **2,631 ms**, max **2,667 ms**, meeting the chosen 3,000-ms normal-response comparison for this local sample. The full ZIP request took **27.523 s**, returned **70,665,877 bytes**, and the database contained exactly **4,000 issued statements** for the period. Zero errors. Large batch/package operations are measured separately from normal reads; this is not a production SLA or statutory payroll certification.
+
+Evidence: `.integration.local/remaining-work/final-verification.json`, `release-evidence/performance-4000.json`, real report/bulk files, browser logs, `backend-unit-result.json` and `focused-regression-result.json`. Reproduce with `python scripts/run-release-checks.py`; `python scripts/run-acceptance.py --release` selects the new suite, `--regression` selects the two formerly failing acceptance fixtures, and `--payroll-only` selects the separate payroll proof. Use environment-supplied credentials where PostgreSQL does not permit the verified local loopback authentication. No credentials are embedded in source, command text or logs.
+
+### Local rollout and remaining limits
+
+Existing migration 32 and additive migration 60 were applied to **local development only**, after `.integration.local/remaining-work/dev-schema-before-reset-audit.sql`. Counts stayed unchanged: employees 120, salary values 575, salary transactions 41, users 35, assignments 35. The local backend runs the release-tested private JAR; existing browser sessions may need sign-in after restart. No shared payroll records, account grants or legacy import-scope mappings were changed.
+
+Migration 60 attributes future audit events to the direct HTTP peer IP and a server-generated request ID; it never trusts forwarding headers or fabricates old attribution. Four existing SELF-account mappings require authoritative owner decisions. Old imports still need the previously documented migrations 55-57 provenance/backfill decision. Those migrations were tested on disposable databases, not silently applied locally. Existing policy values and rounding remain unchanged.
+
+Per the user's explicit instruction, production/staging deployment and its TLS/cookie/encryption/backup verification are deferred. The production source profile requires an owner-supplied session timeout and secure cookies, reset dev mode is off, errors avoid internal details, and frontend security headers are configured. Full denied/view-event audit coverage, retention, reset delivery, attempt-lockout thresholds and full assistive-technology review are not certified by these checks.

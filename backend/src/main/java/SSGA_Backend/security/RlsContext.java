@@ -35,6 +35,11 @@ public class RlsContext {
             statement.setString(1, String.valueOf(user.getUserId()));
             statement.setString(2, requireActiveScopeId(user));
             statement.executeQuery();
+            try (PreparedStatement request = connection.prepareStatement(
+                    "SELECT set_config('app.client_ip', ?, true), set_config('app.request_id', ?, true)")) {
+                String[] context = requestContext();
+                request.setString(1, context[0]); request.setString(2, context[1]); request.executeQuery();
+            }
         } catch (SQLException e) {
             throw new IllegalStateException(
                     "Unable to set PostgreSQL RLS user context",
@@ -51,6 +56,9 @@ public class RlsContext {
 
         SsgaPrincipal user = getCurrentPrincipal();
 
+        String[] context = requestContext();
+        jdbcTemplate.queryForObject("SELECT set_config('app.client_ip', ?, true)", String.class, context[0]);
+        jdbcTemplate.queryForObject("SELECT set_config('app.request_id', ?, true)", String.class, context[1]);
         jdbcTemplate.queryForObject(
                 "SELECT set_config('app.user_id', ?, true)",
                 String.class,
@@ -61,6 +69,15 @@ public class RlsContext {
                 String.class,
                 requireActiveScopeId(user)
         );
+    }
+
+    private static String[] requestContext() {
+        var attributes = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (!(attributes instanceof org.springframework.web.context.request.ServletRequestAttributes servlet)) return new String[]{"", ""};
+        var request = servlet.getRequest();
+        Object id = request.getAttribute("ssga.audit.requestId");
+        if (id == null) { id = java.util.UUID.randomUUID().toString(); request.setAttribute("ssga.audit.requestId", id); }
+        return new String[]{request.getRemoteAddr(), id.toString()};
     }
 
     private static String requireActiveScopeId(SsgaPrincipal user) {

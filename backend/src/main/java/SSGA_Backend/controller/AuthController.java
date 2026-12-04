@@ -9,7 +9,6 @@ import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -131,7 +130,7 @@ public class AuthController {
 
             return ResponseEntity.ok(response(user));
 
-        } catch (BadCredentialsException e) {
+        } catch (org.springframework.security.core.AuthenticationException e) {
 
             return ResponseEntity
                     .status(401)
@@ -152,13 +151,12 @@ public class AuthController {
         }
 
         // Look up the user without revealing whether the account exists.
-        Long userId = jdbcTemplate.queryForObject(
+        List<Long> matches = jdbcTemplate.query(
                 "SELECT id FROM public.users WHERE username = ? AND is_active = true AND auth_provider = 'LOCAL'",
-                Long.class,
-                username
-        );
+                (rs, n) -> rs.getLong("id"), username.trim());
 
-        if (userId != null) {
+        if (!matches.isEmpty()) {
+            Long userId = matches.get(0);
 
             String token = java.util.UUID.randomUUID().toString();
             java.time.Instant expiresAt =
@@ -214,45 +212,18 @@ public class AuthController {
                     .body("Token and new password are required.");
         }
 
-        var row = jdbcTemplate.queryForObject(
-                """
-                SELECT id, password_reset_expires_at
-                FROM public.users
-                WHERE password_reset_token = ?
-                  AND password_reset_expires_at > now()
-                """,
-                (rs, rowNum) -> new Object[]{
-                        rs.getLong("id"),
-                        rs.getTimestamp("password_reset_expires_at")
-                },
-                token
-        );
-
-        if (row == null) {
-            return ResponseEntity
-                    .status(HttpStatus.BAD_REQUEST)
-                    .body("Invalid or expired reset token.");
-        }
-
-        Long userId = (Long) row[0];
-
+        if (newPassword.length() < 10) return ResponseEntity.badRequest().body("Password must be at least 10 characters.");
         String hashed = passwordEncoder.encode(newPassword);
-
-        jdbcTemplate.update(
+        int updated = jdbcTemplate.update(
                 """
                 UPDATE public.users
-                SET password_hash = ?,
-                    password_reset_token = NULL,
-                    password_reset_expires_at = NULL,
-                    must_change_password = false,
-                    failed_attempts = 0,
-                    locked_until = NULL,
-                    updated_at = now()
-                WHERE id = ?
-                """,
-                hashed,
-                userId
-        );
+                SET password_hash = ?, password_reset_token = NULL,
+                    password_reset_expires_at = NULL, must_change_password = false,
+                    failed_attempts = 0, locked_until = NULL, updated_at = now()
+                WHERE password_reset_token = ? AND password_reset_expires_at > now()
+                  AND is_active = true AND auth_provider = 'LOCAL'
+                """, hashed, token);
+        if (updated != 1) return ResponseEntity.badRequest().body("Invalid or expired reset token.");
 
         return ResponseEntity.ok(
                 new ResetPasswordResponse(

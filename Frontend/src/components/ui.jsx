@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { humanizeStatus } from '../lib/format.js'
 
 /* ------------------------------------------------------------------ icons -- */
@@ -206,10 +206,11 @@ export function DataTable({
                 <th
                   key={column.key}
                   className={`${column.align === 'right' ? 'num' : ''} ${column.sortable ? 'sortable' : ''}`.trim()}
-                  onClick={column.sortable && onSort ? () => onSort(column.key) : undefined}
                   aria-sort={isSorted ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}
                 >
-                  {column.label}
+                  {column.sortable && onSort
+                    ? <button type="button" className="table-sort" onClick={() => onSort(column.key)}>{column.label}</button>
+                    : column.label}
                   {column.sortable && isSorted && (
                     <span className={`sort-caret${sort.direction === 'asc' ? ' asc' : ''}`}>
                       <Icon name="chevronDown" size={12} />
@@ -228,6 +229,13 @@ export function DataTable({
                 key={key}
                 className={`${onRowClick ? 'clickable' : ''} ${selectedKey === key ? 'selected' : ''}`.trim()}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
+                tabIndex={onRowClick ? 0 : undefined}
+                onKeyDown={onRowClick ? event => {
+                  if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                    event.preventDefault()
+                    onRowClick(row)
+                  }
+                } : undefined}
               >
                 {columns.map((column) => (
                   <td
@@ -277,29 +285,47 @@ export function Pagination({ page, totalPages, total, pageSize, onChange }) {
 
 /* --------------------------------------------------------------- dialog -- */
 
-export function ConfirmDialog({ open, title, description, confirmLabel = 'Confirm', tone = 'default', busy, onConfirm, onCancel, children }) {
+function useDialogFocus(open, dialogRef, onClose) {
+  const closeRef = useRef(onClose)
+  useEffect(() => { closeRef.current = onClose }, [onClose])
   useEffect(() => {
-    if (!open) return undefined
-
-    function onKey(event) {
-      if (event.key === 'Escape') onCancel()
+    const dialog = dialogRef.current
+    if (!open || !dialog) return undefined
+    const previous = document.activeElement
+    const controls = () => [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex="0"]')]
+      .filter(node => node.getClientRects().length)
+    ;(controls()[0] || dialog).focus()
+    function keydown(event) {
+      if (event.key === 'Escape') { event.stopPropagation(); closeRef.current() }
+      if (event.key === 'Tab') {
+        const items = controls()
+        const first = items[0] || dialog
+        const last = items.at(-1) || dialog
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+      }
     }
+    dialog.addEventListener('keydown', keydown)
+    return () => { dialog.removeEventListener('keydown', keydown); if (previous?.isConnected) previous.focus() }
+  }, [open, dialogRef])
+}
 
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onCancel])
+export function ConfirmDialog({ open, title, description, confirmLabel = 'Confirm', tone = 'default', busy, onConfirm, onCancel, children }) {
+  const dialogRef = useRef(null)
+  const close = () => { if (!busy) onCancel() }
+  useDialogFocus(open, dialogRef, close)
 
   if (!open) return null
 
   return (
-    <div className="dialog-backdrop" role="presentation" onClick={onCancel}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}>
+    <div className="dialog-backdrop" role="presentation" onClick={close}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog" role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}>
         <div className="dialog-head">
           <div>
             <h3>{title}</h3>
             {description && <p>{description}</p>}
           </div>
-          <button type="button" className="icon-button" onClick={onCancel} aria-label="Close"><Icon name="close" size={15} /></button>
+          <button type="button" className="icon-button" onClick={close} disabled={busy} aria-label="Close"><Icon name="close" size={15} /></button>
         </div>
         {children && <div className="dialog-body">{children}</div>}
         <div className="dialog-foot">
@@ -352,23 +378,15 @@ export function ReasonDialog({ open, title, description, label, required = true,
 /* --------------------------------------------------------------- drawer -- */
 
 export function Drawer({ open, title, subtitle, onClose, footer, children }) {
-  useEffect(() => {
-    if (!open) return undefined
-
-    function onKey(event) {
-      if (event.key === 'Escape') onClose()
-    }
-
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  const dialogRef = useRef(null)
+  useDialogFocus(open, dialogRef, onClose)
 
   if (!open) return null
 
   return (
     <>
       <div className="drawer-backdrop" role="presentation" onClick={onClose} />
-      <aside className="drawer" role="dialog" aria-modal="true" aria-label={title}>
+      <aside ref={dialogRef} tabIndex={-1} className="drawer" role="dialog" aria-modal="true" aria-label={title}>
         <div className="drawer-head">
           <div>
             <h3>{title}</h3>

@@ -29,6 +29,8 @@ env.pop('PGPASSWORD', None)
 children, logs = [], []
 created = False
 payroll_only = '--payroll-only' in sys.argv
+release_only = '--release' in sys.argv
+regression_only = '--regression' in sys.argv
 
 def sql(db, query):
     result = subprocess.run([psql, '-X', '-w', '-At', '-v', 'ON_ERROR_STOP=1', '-d', db],
@@ -40,7 +42,7 @@ def sql(db, query):
 def start(command, cwd, settings, label):
     log = (WORK / ('ssga-import-' + label + '.log')).open('w', encoding='utf-8')
     logs.append(log)
-    child = subprocess.Popen(command, cwd=cwd, env=dict(env, **settings), stdout=log,
+    child = subprocess.Popen(command, cwd=cwd, env=dict({k: v for k, v in env.items() if k not in ('PGPASSWORD', 'SSGA_DB_PASSWORD')}, **settings), stdout=log,
                              stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
     children.append(child)
     return child
@@ -58,6 +60,15 @@ def ready(url, child):
             pass
         time.sleep(.5)
     raise RuntimeError('Server readiness timed out')
+
+# Each suite builds its own source copy; the user's running development JAR stays untouched.
+build_root = WORK / name / 'backend'
+build_root.mkdir(parents=True, exist_ok=True)
+for directory in ('src', '.mvn'):
+    shutil.copytree(ROOT / 'backend' / directory, build_root / directory)
+for filename in ('pom.xml', 'mvnw.cmd'):
+    shutil.copy2(ROOT / 'backend' / filename, build_root / filename)
+shutil.copytree(ROOT / 'database', build_root.parent / 'database')
 
 mapping_path = ROOT / 'Frontend/tests/fixtures/salary-mapping.json'
 mapping = json.loads(mapping_path.read_text())
@@ -85,8 +96,8 @@ try:
     for port in (18081, 18731):
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', port))
-    subprocess.run([str(ROOT / 'backend/mvnw.cmd'), '-q', *(['-DskipTests'] if payroll_only else []), 'package'],
-                   cwd=ROOT / 'backend', check=True, timeout=180)
+    subprocess.run([str(build_root / 'mvnw.cmd'), '-o', '-q', *(['-DskipTests'] if payroll_only or release_only or regression_only else []), 'package'],
+                   cwd=build_root, check=True, timeout=180)
     assert sql('postgres', "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname='ssga_app'") == 'f'
     sql('postgres', 'CREATE DATABASE ' + name)
     created = True
@@ -100,25 +111,26 @@ try:
       INSERT INTO employees(employee_code,hrms_id,division_id,name,date_of_joining)
       VALUES ('SALARY-1','1001',1,'Synthetic Salary Employee 1','2020-01-01'),
              ('SALARY-2','1002',1,'Synthetic Salary Employee 2','2020-01-01');
-      INSERT INTO salary_components(id,component_code,component_name,category,calculation_type,display_order)
-      VALUES (4,'HRA','Synthetic HRA','EARNING','FIXED',4),
-             (5,'DA','Synthetic DA','EARNING','FIXED',5),
-             (6,'PF','Synthetic PF','DEDUCTION','FIXED',6),
-             (7,'TDS','Synthetic TDS','DEDUCTION','FIXED',7);
+      INSERT INTO salary_components(component_code,component_name,category,calculation_type,display_order)
+      VALUES ('HRA','Synthetic HRA','EARNING','FIXED',4),
+             ('DA','Synthetic DA','EARNING','FIXED',5),
+             ('PF','Synthetic PF','DEDUCTION','FIXED',6),
+             ('TDS','Synthetic TDS','DEDUCTION','FIXED',7)
+      ON CONFLICT (component_code) DO NOTHING;
       COMMIT;"""
     assert sql(name, 'SELECT count(*) FROM import_jobs') == '0'
     print('Fresh synthetic database:', name, '; payroll proof' if payroll_only else '; expected salary records: ' + str(expected), flush=True)
-    backend_command = ['java', '-jar', str(ROOT / 'backend/target/ssga-backend-0.0.1-SNAPSHOT.jar')]
+    backend_command = ['java', '-jar', str(build_root / 'target/ssga-backend-0.0.1-SNAPSHOT.jar')]
     backend_settings = {
         'SPRING_DATASOURCE_URL': 'jdbc:postgresql://127.0.0.1:5432/' + name + '?ApplicationName=' + name,
-        'SPRING_DATASOURCE_USERNAME': 'ssga_app', 'SPRING_DATASOURCE_PASSWORD': '',
-        'SSGA_DB_PASSWORD': '', 'SERVER_PORT': '18081', 'SERVER_ADDRESS': '127.0.0.1',
+        'SPRING_DATASOURCE_USERNAME': 'ssga_app', 'SPRING_DATASOURCE_PASSWORD': os.environ.get('SSGA_DB_PASSWORD', ''),
+        'SSGA_DB_PASSWORD': os.environ.get('SSGA_DB_PASSWORD', ''), 'SERVER_PORT': '18081', 'SERVER_ADDRESS': '127.0.0.1',
         'LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_SECURITY': 'INFO',
-        'LOGGING_LEVEL_ROOT': 'INFO', 'LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB': 'INFO',
+        'LOGGING_LEVEL_ROOT': 'INFO', 'LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_JDBC_CORE': 'INFO', 'LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB': 'INFO',
         'SSGA_IMPORT_STORAGE_DIR': str(WORK / name / 'imports'),
         'SSGA_STATEMENT_STORAGE_DIR': str(WORK / name / 'statements'),
     }
-    backend = start(backend_command, ROOT / 'backend', backend_settings, 'backend')
+    backend = start(backend_command, build_root, backend_settings, 'backend')
     ready('http://127.0.0.1:18081/api/health', backend)
     # Check live JDBC sessions, not just the intended datasource environment.
     identity = sql('postgres', "SELECT DISTINCT datname || '|' || usename || '|' || host(client_addr) FROM pg_stat_activity WHERE application_name='" + name + "'")
@@ -143,15 +155,15 @@ try:
         command = [shutil.which('npx.cmd'), '--no-install', 'playwright', 'test', *args, '--workers=1']
         child = subprocess.Popen(command, cwd=ROOT / 'Frontend', env=test_env)
         children.append(child)
-        deadline = time.monotonic() + 600
+        deadline = time.monotonic() + (1800 if release_only else 600)
         while child.poll() is None:
             if time.monotonic() > deadline:
-                raise RuntimeError('Browser suite exceeded 10 minutes')
+                raise RuntimeError('Browser suite exceeded its bounded execution window')
             if (control / 'restart').exists():
                 backend.kill()
                 backend.wait(timeout=15)
                 sql(name, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'BEGIN; LOCK TABLE employee_salary_values%'")
-                backend = start(backend_command, ROOT / 'backend', backend_settings, 'backend-restarted')
+                backend = start(backend_command, build_root, backend_settings, 'backend-restarted')
                 ready('http://127.0.0.1:18081/api/health', backend)
                 assert sql('postgres', "SELECT count(*) FROM pg_stat_activity WHERE datname='" + name + "' AND application_name='" + name + "' AND usename='ssga_app'") != '0'
                 (control / 'restart').unlink()
@@ -159,6 +171,25 @@ try:
                 print('Restarted only the isolated backend; disposable database identity reverified.', flush=True)
             time.sleep(.2)
         return child.returncode
+
+    if regression_only:
+        result = browser_tests(['--config', 'playwright.acceptance.config.js', 'zzz-self-service.spec.js', 'zzzz-generation-readiness.spec.js'])
+        (WORK / 'remaining-work/focused-regression-result.json').write_text(json.dumps({
+            'database': name, 'backendAndPsqlIdentityVerified': True, 'exitCode': result,
+            'cases': ['self-service linked employee', 'two-employee readiness and approved correction'],
+        }, indent=2))
+        raise SystemExit(result)
+
+    if release_only:
+        test_env['SSGA_RELEASE_EVIDENCE_DIR'] = str(WORK / 'remaining-work' / 'release-evidence')
+        Path(test_env['SSGA_RELEASE_EVIDENCE_DIR']).mkdir(parents=True, exist_ok=True)
+        test_env['PLAYWRIGHT_JSON_OUTPUT_FILE'] = str(Path(test_env['SSGA_RELEASE_EVIDENCE_DIR']) / 'playwright-results.json')
+        result = browser_tests(['--config', 'playwright.release.config.js', '--reporter=list,json'])
+        (Path(test_env['SSGA_RELEASE_EVIDENCE_DIR']) / 'run-result.json').write_text(json.dumps({
+            'database': name, 'backendAndPsqlIdentityVerified': True, 'exitCode': result,
+            'command': 'python scripts/run-acceptance.py --release',
+        }, indent=2))
+        raise SystemExit(result)
 
     if payroll_only:
         test_env['SSGA_PAYROLL_EVIDENCE_DIR'] = str(WORK / name / 'payroll-proof')
@@ -180,7 +211,7 @@ try:
     failures |= browser_tests(['ssga-import.spec.cjs'])
     scope = subprocess.run([psql, '-X', '-w', '-v', 'ON_ERROR_STOP=1', '-d', name],
                            input=(ROOT / 'database/integration/assert-scope.sql').read_text(),
-                           env=dict(env, PGUSER='ssga_app'), capture_output=True, text=True, timeout=30)
+                           env=dict(env, PGUSER='ssga_app', PGPASSWORD=os.environ.get('SSGA_DB_PASSWORD', '')), capture_output=True, text=True, timeout=30)
     if scope.returncode:
         raise RuntimeError(scope.stderr)
     print('Verified cross-division denial and transaction-local identity cleanup as ssga_app.', flush=True)

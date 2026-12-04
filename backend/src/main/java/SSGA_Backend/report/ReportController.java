@@ -1,6 +1,5 @@
 package SSGA_Backend.report;
 
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,9 +10,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/reports")
 public class ReportController {
-
-    private static final MediaType CSV =
-            MediaType.parseMediaType("text/csv; charset=UTF-8");
 
     private final ReportService reportService;
 
@@ -34,23 +30,16 @@ public class ReportController {
     }
 
     @GetMapping(value = "/payroll-summary.csv", produces = "text/csv")
-    @PreAuthorize(
-            "hasRole('SYS_ADMIN') "
-            + "or hasAuthority('export.download')"
-    )
-    public ResponseEntity<String> payrollSummaryCsv(
-            @RequestParam(required = false) Long periodId,
-            @RequestParam(required = false) String status
-    ) {
-        PayrollSummaryResponse summary = reportService.summary(periodId, status);
+    @PreAuthorize("hasRole('SYS_ADMIN') or (hasAuthority('report.view') and hasAuthority('export.download'))")
+    public ResponseEntity<byte[]> payrollSummaryCsv(@RequestParam(required = false) Long periodId,
+            @RequestParam(required = false) String status) {
+        return SSGA_Backend.reports.ReportExport.response("payroll-summary", "csv", reportService.export(periodId, status, "csv"));
+    }
 
-        return ResponseEntity.ok()
-                .contentType(CSV)
-                .header(
-                        "Content-Disposition",
-                        "attachment; filename=\"payroll-summary-"
-                                + summary.periodLabel() + ".csv\""
-                )
-                .body(reportService.toCsv(summary));
+    @GetMapping("/payroll-summary/export")
+    @PreAuthorize("(hasAuthority('report.view') and hasAuthority('export.download')) or hasRole('SYS_ADMIN')")
+    public ResponseEntity<byte[]> export(@RequestParam(required = false) Long periodId,
+            @RequestParam(required = false) String status, @RequestParam String format) {
+        return SSGA_Backend.reports.ReportExport.response("payroll-summary", format, reportService.export(periodId, status, format));
     }
 }

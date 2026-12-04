@@ -4,7 +4,7 @@
  * ImportJobSheetMappingService (allowed target fields, options, header rules).
  */
 
-import contract from '../../../backend/src/main/resources/import-contract.json' with { type: 'json' }
+import contract from './import-contract.json' with { type: 'json' }
 
 export const IMPORT_CONTRACT = contract
 export const CONTRACT_VERSION = contract.version

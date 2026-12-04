@@ -16,5 +16,6 @@ public record AuditEventResponse(
         String reason,
         UUID requestId,
         String beforeSummary,
-        String afterSummary
+        String afterSummary,
+        String ipAddress
 ) {}

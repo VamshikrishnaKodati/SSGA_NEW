@@ -1,0 +1,23 @@
+# Activate only on the approved HTTPS deployment. Timeout remains an owner-supplied policy.
+server:
+  error:
+    include-message: never
+    include-binding-errors: never
+  servlet:
+    session:
+      timeout: ${SSGA_SESSION_TIMEOUT}
+      cookie:
+        secure: true
+        http-only: true
+        same-site: lax
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SSGA_DB_PASSWORD}
+ssga:
+  auth:
+    dev-mode: false
+logging:
+  level:
+    org.springframework.security: INFO

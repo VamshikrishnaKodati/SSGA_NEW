@@ -24,13 +24,14 @@ public class PayrollReportService {
     private static final String DIVISION_SUMMARY_SQL = """
             SELECT d.id AS division_id, d.name AS division_name,
                    w.id AS wing_id, w.name AS wing_name,
-                   COALESCE(SUM(b.employee_count), 0) AS employees,
-                   COALESCE(SUM(b.gross_total), 0) AS gross,
-                   COALESCE(SUM(b.deduction_total), 0) AS deductions,
-                   COALESCE(SUM(b.net_total), 0) AS net
+                   COUNT(DISTINCT t.employee_id) AS employees,
+                   COALESCE(SUM(t.gross_salary), 0) AS gross,
+                   COALESCE(SUM(t.total_deductions), 0) AS deductions,
+                   COALESCE(SUM(t.net_salary), 0) AS net
             FROM public.payroll_batches b
+            JOIN public.salary_transactions t ON t.payroll_batch_id = b.id
             JOIN public.divisions d ON d.id = b.division_id
-            LEFT JOIN public.wings w ON w.id = d.wing_id
+            LEFT JOIN public.wings w ON w.id = b.wing_id
             WHERE b.status = 'FINALIZED'
               AND (?::bigint IS NULL OR b.period_id = ?::bigint)
             GROUP BY d.id, d.name, w.id, w.name
@@ -159,6 +160,108 @@ public class PayrollReportService {
         );
     }
 
+    public record RevisionRow(long id, String componentCode, String componentName,
+            BigDecimal oldAmount, BigDecimal newAmount, String effectiveFrom,
+            String reason, String status, String createdAt) { }
+
+    @Transactional(transactionManager = "dataSourceTransactionManager", readOnly = true)
+    public List<RevisionRow> employeeRevisions(long employeeId) {
+        rlsContext.setCurrentUser();
+        var accessible = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM public.employees WHERE id = ?", Long.class, employeeId);
+        if (accessible == null || accessible == 0) throw new ResponseStatusException(
+                HttpStatus.NOT_FOUND, "Employee not found or not accessible.");
+        return jdbcTemplate.query("""
+                SELECT r.id, c.component_code, c.component_name, r.old_amount, r.new_amount,
+                       r.effective_from::text, r.reason, r.status, r.created_at::text
+                FROM public.salary_revisions r
+                JOIN public.salary_components c ON c.id = r.salary_component_id
+                WHERE r.employee_id = ?
+                ORDER BY r.effective_from DESC, r.created_at DESC, r.id DESC
+                """, (rs, n) -> new RevisionRow(rs.getLong("id"), rs.getString("component_code"),
+                rs.getString("component_name"), rs.getBigDecimal("old_amount"), rs.getBigDecimal("new_amount"),
+                rs.getString("effective_from"), rs.getString("reason"), rs.getString("status"),
+                rs.getString("created_at")), employeeId);
+    }
+
+    @Transactional(transactionManager = "dataSourceTransactionManager")
+    public byte[] summaryExport(Long periodId, String scope, String format) {
+        var divisions = divisionSummary(periodId);
+        for (var row : divisions) ReportExport.audit(jdbcTemplate, row.wingId(), row.divisionId(), "REPORT_EXPORT", scope + "-summary:" + format);
+        List<List<?>> rows = new java.util.ArrayList<>();
+        if ("wing".equals(scope)) {
+            var wings = new java.util.LinkedHashMap<Long, List<DivisionSummaryRow>>();
+            for (var row : divisions) wings.computeIfAbsent(row.wingId(), k -> new java.util.ArrayList<>()).add(row);
+            for (var group : wings.values()) rows.add(java.util.Arrays.asList(group.get(0).wingName(),
+                    group.size(), group.stream().mapToInt(DivisionSummaryRow::employeeCount).sum(),
+                    group.stream().map(DivisionSummaryRow::gross).reduce(BigDecimal.ZERO, BigDecimal::add),
+                    group.stream().map(DivisionSummaryRow::deductions).reduce(BigDecimal.ZERO, BigDecimal::add),
+                    group.stream().map(DivisionSummaryRow::net).reduce(BigDecimal.ZERO, BigDecimal::add)));
+        } else {
+            for (var row : divisions) rows.add(java.util.Arrays.asList(row.wingName(), row.divisionName(),
+                    row.employeeCount(), row.gross(), row.deductions(), row.net()));
+        }
+        return ReportExport.render("Finalized payroll - " + scope + " summary", "wing".equals(scope)
+                ? List.of("Wing", "Divisions", "Employees", "Gross", "Deductions", "Net")
+                : List.of("Wing", "Division", "Employees", "Gross", "Deductions", "Net"), rows, format);
+    }
+
+    @Transactional(transactionManager = "dataSourceTransactionManager")
+    public byte[] employeeExport(long employeeId, boolean revisions, String format) {
+        List<List<?>> rows = new java.util.ArrayList<>();
+        List<String> headers;
+        if (revisions) {
+            for (var row : employeeRevisions(employeeId)) rows.add(java.util.Arrays.asList(row.componentCode(), row.componentName(),
+                    row.effectiveFrom(), row.oldAmount(), row.newAmount(), row.status(), row.reason()));
+            headers = List.of("Code", "Component", "Effective from", "Previous amount", "New amount", "Status", "Reason");
+        } else {
+            for (var row : employeeHistory(employeeId).rows()) rows.add(java.util.Arrays.asList(row.period(), row.recordSource(),
+                    row.componentCode(), row.amount(), "IMPORTED_HISTORY".equals(row.recordSource()) ? row.sourceStatus() : row.batchStatus(), row.gross(), row.deductions(), row.net()));
+            headers = List.of("Period", "Record", "Component", "Amount", "Status", "Gross", "Deductions", "Net");
+        }
+        Long division = jdbcTemplate.queryForObject("SELECT division_id FROM public.employees WHERE id = ?", Long.class, employeeId);
+        ReportExport.audit(jdbcTemplate, null, division, "REPORT_EXPORT", "employee-" + employeeId + (revisions ? "-revisions:" : "-history:") + format);
+        return ReportExport.render("Employee " + employeeId + (revisions ? " salary revisions" : " payroll history"), headers, rows, format);
+    }
+
+    @Transactional(transactionManager = "dataSourceTransactionManager")
+    public byte[] monthlyExport(String format) {
+        rlsContext.setCurrentUser();
+        var periods = jdbcTemplate.query("SELECT id, to_char(period_start, 'YYYY-MM') AS label FROM public.payroll_periods ORDER BY period_start DESC, id DESC LIMIT 6",
+                (rs, n) -> java.util.Map.entry(rs.getLong("id"), rs.getString("label")));
+        List<List<?>> rows = new java.util.ArrayList<>();
+        for (var period : periods) {
+            var divisions = divisionSummary(period.getKey());
+            rows.add(java.util.Arrays.asList(period.getValue(), divisions.isEmpty() ? "No finalized data" : "Finalized",
+                    divisions.isEmpty() ? null : divisions.stream().map(DivisionSummaryRow::gross).reduce(BigDecimal.ZERO, BigDecimal::add),
+                    divisions.isEmpty() ? null : divisions.stream().map(DivisionSummaryRow::deductions).reduce(BigDecimal.ZERO, BigDecimal::add),
+                    divisions.isEmpty() ? null : divisions.stream().map(DivisionSummaryRow::net).reduce(BigDecimal.ZERO, BigDecimal::add)));
+            for (var division : divisions) ReportExport.audit(jdbcTemplate, division.wingId(), division.divisionId(), "REPORT_EXPORT", "monthly-summary:" + format);
+        }
+        return ReportExport.render("Recent six authorized periods", List.of("Period", "Availability", "Gross", "Deductions", "Net"), rows, format);
+    }
+
+    public record QualityCheck(String code, long affectedRecords) { }
+
+    @Transactional(transactionManager = "dataSourceTransactionManager", readOnly = true)
+    public List<QualityCheck> dataQuality() {
+        rlsContext.setCurrentUser();
+        return jdbcTemplate.query("""
+                SELECT 'MISSING_EMPLOYEE_IDENTIFIER' AS code, count(*) AS affected FROM public.employees
+                  WHERE btrim(employee_code) = '' OR btrim(hrms_id) = '' OR btrim(name) = ''
+                UNION ALL SELECT 'MISSING_OR_INACTIVE_DIVISION', count(*) FROM public.employees e
+                  LEFT JOIN public.divisions d ON d.id=e.division_id WHERE d.id IS NULL OR (e.status='ACTIVE' AND d.status<>'ACTIVE')
+                UNION ALL SELECT 'FUTURE_DATE_OF_BIRTH', count(*) FROM public.employees WHERE date_of_birth > current_date
+                UNION ALL SELECT 'PAYROLL_TOTAL_MISMATCH', count(*) FROM public.salary_transactions
+                  WHERE gross_salary - total_deductions <> net_salary
+                UNION ALL SELECT 'OVERLAPPING_SALARY_VALUES', count(*) FROM public.employee_salary_values a
+                  JOIN public.employee_salary_values b ON a.id < b.id AND a.employee_id=b.employee_id
+                    AND a.salary_component_id=b.salary_component_id
+                    AND daterange(a.effective_from,a.effective_to,'[]') && daterange(b.effective_from,b.effective_to,'[]')
+                ORDER BY code
+                """, (rs, n) -> new QualityCheck(rs.getString("code"), rs.getLong("affected")));
+    }
+
     static String toCsv(List<DivisionSummaryRow> rows) {
         StringBuilder csv = new StringBuilder(
                 "wing,division,employees,gross,deductions,net\r\n"
@@ -177,15 +280,7 @@ public class PayrollReportService {
     }
 
     private static String csvField(String value) {
-        if (value == null) {
-            return "";
-        }
-
-        if (value.contains(",") || value.contains("\"")) {
-            return '"' + value.replace("\"", "\"\"") + '"';
-        }
-
-        return value;
+        return ReportExport.csvField(value);
     }
 
     private static String plain(BigDecimal value) {

@@ -58,6 +58,50 @@ public class PayrollBatchService {
         this.rlsContext = rlsContext;
     }
 
+    @Transactional(transactionManager = "dataSourceTransactionManager", readOnly = true)
+    public PayrollGenerationReadinessResponse generationReadiness(
+            long periodId, long divisionId, String requestedRunType) {
+        rlsContext.setCurrentUser();
+        String runType = normalizeRunType(requestedRunType);
+        Period period = requireOpenPeriod(periodId);
+        Division division = requireDivision(divisionId);
+        if (period.organizationId() != division.organizationId()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "The selected division does not belong to the payroll period's organization.");
+        }
+        if (!canAccessDivision(divisionId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "You do not have access to this division.");
+        }
+        List<String> issues = new ArrayList<>();
+        if (MONTHLY_RUN_TYPE.equals(runType)
+                && existingBatchId(periodId, divisionId, runType) != null) {
+            issues.add("A monthly batch already exists. Open the existing batch.");
+        }
+        List<Component> components = loadActiveComponents();
+        if (components.isEmpty()) issues.add("No active salary components are configured.");
+        List<EmployeeRef> employees = loadEmployeesWithValues(
+                divisionId, period.startDate(), periodId, runType);
+        if (employees.isEmpty() && MONTHLY_RUN_TYPE.equals(runType)) {
+            issues.add("No eligible employees have salary inputs for this period.");
+        }
+        var values = loadEffectiveValues(employees, period.startDate());
+        List<PayrollGenerationReadinessResponse.Employee> rows = new ArrayList<>();
+        for (EmployeeRef employee : employees) {
+            var explicit = values.getOrDefault(employee.id(), Map.of()).entrySet().stream()
+                    .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey,
+                            entry -> entry.getValue().amount()));
+            var result = resolveCalculation(components, employee.basicPay(), explicit,
+                    employee.hrmsId() + " (" + employee.name() + ")");
+            rows.add(new PayrollGenerationReadinessResponse.Employee(employee.id(),
+                    employee.employeeCode(), employee.hrmsId(), employee.name(), result.issues()));
+        }
+        long affected = rows.stream().filter(row -> !row.issues().isEmpty()).count();
+        return new PayrollGenerationReadinessResponse(periodId, divisionId, runType,
+                issues.isEmpty() && affected == 0, rows.size(), affected,
+                List.copyOf(issues), List.copyOf(rows));
+    }
+
     @Transactional(
             transactionManager = "dataSourceTransactionManager",
             rollbackFor = Exception.class
@@ -1306,7 +1350,20 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
             Map<Long, BigDecimal> explicit,
             String employeeLabel
     ) {
+        var result = resolveCalculation(components, basicPay, explicit, employeeLabel);
+        if (!result.issues().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, result.issues().getFirst().message());
+        }
+        return result.amounts();
+    }
+
+    record ResolvedAmounts(Map<Long, BigDecimal> amounts,
+            List<PayrollGenerationReadinessResponse.ComponentIssue> issues) {}
+
+    static ResolvedAmounts resolveCalculation(List<Component> components, BigDecimal basicPay,
+            Map<Long, BigDecimal> explicit, String employeeLabel) {
         Map<Long, BigDecimal> amounts = new LinkedHashMap<>();
+        List<PayrollGenerationReadinessResponse.ComponentIssue> issues = new ArrayList<>();
 
         for (Component component : components) {
             BigDecimal override = explicit == null ? null : explicit.get(component.id());
@@ -1323,9 +1380,12 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
             }
 
             if ("BASIC_PAY".equals(component.baseCode())) {
-                amounts.put(component.id(), percentage(
-                        requireBasic(basicPay, component, employeeLabel), component
-                ));
+                try {
+                    amounts.put(component.id(), percentage(requireBasic(basicPay, component, employeeLabel), component));
+                } catch (ResponseStatusException error) {
+                    issues.add(new PayrollGenerationReadinessResponse.ComponentIssue(
+                            component.code(), error.getReason()));
+                }
             }
         }
 
@@ -1343,10 +1403,12 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
             }
 
             if ("BASIC_PLUS_DA".equals(component.baseCode())) {
-                amounts.put(component.id(), percentage(
-                        requireBasic(basicPay, component, employeeLabel).add(da),
-                        component
-                ));
+                try {
+                    amounts.put(component.id(), percentage(requireBasic(basicPay, component, employeeLabel).add(da), component));
+                } catch (ResponseStatusException error) {
+                    issues.add(new PayrollGenerationReadinessResponse.ComponentIssue(
+                            component.code(), error.getReason()));
+                }
             }
         }
 
@@ -1371,17 +1433,17 @@ rs.getObject("held_at", java.time.OffsetDateTime.class),
                 continue;
             }
 
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Component " + component.code() + " has calculation_type "
-                            + component.calculationType()
-                            + " but no amount was imported for " + employeeLabel
-                            + ", and the payroll engine cannot derive it. "
-                            + "Import an explicit amount for this component."
-            );
+            if (issues.stream().noneMatch(issue -> issue.componentCode().equals(component.code()))) {
+                issues.add(new PayrollGenerationReadinessResponse.ComponentIssue(component.code(),
+                        "Component " + component.code() + " has calculation_type "
+                                + component.calculationType()
+                                + " but no amount was imported for " + employeeLabel
+                                + ", and the payroll engine cannot derive it. "
+                                + "Import an explicit amount for this component."));
+            }
         }
 
-        return amounts;
+        return new ResolvedAmounts(amounts, List.copyOf(issues));
     }
 
     private static Component findByCode(List<Component> components, String code) {

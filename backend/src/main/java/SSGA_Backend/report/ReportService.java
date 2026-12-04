@@ -92,6 +92,20 @@ public class ReportService {
         );
     }
 
+    @Transactional(transactionManager = "dataSourceTransactionManager")
+    public byte[] export(Long periodId, String status, String format) {
+        var summary = summary(periodId, status);
+        java.util.List<java.util.List<?>> rows = new java.util.ArrayList<>();
+        for (var row : summary.divisions()) {
+            rows.add(java.util.Arrays.asList(row.wingName(), row.divisionName(), row.employeeCount(), row.gross(), row.deductions(), row.net()));
+            SSGA_Backend.reports.ReportExport.audit(jdbcTemplate, null, row.divisionId(), "REPORT_EXPORT", "payroll-summary:" + format);
+        }
+        var total = summary.totals();
+        rows.add(java.util.Arrays.asList(total.wingName(), total.divisionName(), total.employeeCount(), total.gross(), total.deductions(), total.net()));
+        return SSGA_Backend.reports.ReportExport.render("Payroll summary - " + summary.periodLabel() + " - " + summary.statusFilter(),
+                List.of("Wing", "Division", "Employees", "Gross", "Deductions", "Net"), rows, format);
+    }
+
     public String toCsv(PayrollSummaryResponse summary) {
         StringBuilder csv = new StringBuilder();
 
@@ -171,15 +185,6 @@ public class ReportService {
     }
 
     private static String escape(String value) {
-        if (value == null) {
-            return "";
-        }
-
-        if (value.contains(",") || value.contains("\"")
-                || value.contains("\n") || value.contains("\r")) {
-            return "\"" + value.replace("\"", "\"\"") + "\"";
-        }
-
-        return value;
+        return SSGA_Backend.reports.ReportExport.csvField(value);
     }
 }

@@ -2599,3 +2599,12 @@ code {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* Keyboard parity for shared table actions and dialogs. */
+.table-sort { border: 0; background: transparent; color: inherit; font: inherit; font-weight: inherit; cursor: pointer; padding: 6px; text-align: inherit; }
+.table-sort:focus-visible, .ui-table tr[tabindex]:focus-visible, .module-table tr[tabindex]:focus-visible { outline: 3px solid var(--accent, #14664b); outline-offset: -3px; }
+.drawer, .dialog { overscroll-behavior: contain; }
+.row-actions { flex-wrap: wrap; }
+
+.skip-link { position: fixed; left: 12px; top: -80px; z-index: 9999; padding: 12px 20px; background: #fff; color: #164b3a; border: 2px solid #164b3a; }
+.skip-link:focus { top: 12px; }

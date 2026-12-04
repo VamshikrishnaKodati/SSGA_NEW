@@ -5,12 +5,14 @@ import {
   periodApi,
   reportApi,
   statementApi,
+  saveBlob,
 } from '../../services/api.js'
 import {
   canFinalizePayrollBatch,
   payrollBatchStatusLabel,
 } from '../../lib/payrollWorkspace.js'
 import { isAwaitingApproval } from '../../lib/approvalInbox.js'
+import { friendlyError } from '../../lib/format.js'
 import { EmptyState } from '../../components/ui.jsx'
 
 function formatDate(value) {
@@ -32,7 +34,7 @@ function formatAmount(value) {
 
 export default function StatementWorkspace({ user }) {
   const authorities = Array.isArray(user.authorities) ? user.authorities : []
-  const isAdmin = authorities.includes('ROLE_SYSTEM_ADMIN')
+  const isAdmin = authorities.includes('ROLE_SYSTEM_ADMIN') || authorities.includes('ROLE_SYS_ADMIN')
   const can = (authority) => isAdmin || authorities.includes(authority)
 
   // EMPLOYEE holds only payslip.view_self, so a check on statement.view alone
@@ -48,10 +50,11 @@ export default function StatementWorkspace({ user }) {
   const canSubmit = can('payroll.submit') || canPrepare
   const canVerify = can('payroll.verify')
   const canApprove = can('payroll.approve')
-  const canFinalize = can('payroll.finalize')
+  const canFinalize = isAdmin || authorities.includes('payroll.finalize')
   const canReopen = can('payroll.reopen')
   const canReport = can('report.view')
   const canExport = can('export.download')
+  const canBulkDownload = can('statement.download') && (can('payslip.download_bulk') || canExport)
   const canViewBatches = canViewPayroll || canFinalize
 
   const tabs = []
@@ -443,9 +446,13 @@ export default function StatementWorkspace({ user }) {
         </div>
       )}
 
-      {message && <div className="module-alert success">{message}</div>}
+      {message && <div className="module-alert success" role="status">{message}</div>}
 
       {loading && <p className="muted-text">Loading…</p>}
+
+      {!loading && activeTab === 'statements' && canBulkDownload && (
+        <BulkDownloads statements={statements} onError={setError} />
+      )}
 
       {!loading && activeTab === 'statements' && (
         <StatementsTab
@@ -987,6 +994,37 @@ function ReportsTab({
   )
 }
 
+function BulkDownloads({ statements, onError }) {
+  const [periodId, setPeriodId] = useState('')
+  const [divisionId, setDivisionId] = useState('')
+  const [busy, setBusy] = useState('')
+  const periods = [...new Map(statements.map(row => [String(row.periodId), row.periodLabel])).entries()]
+  const divisions = [...new Set(statements.filter(row => !periodId || String(row.periodId) === periodId).map(row => String(row.divisionId)))]
+  async function download(format) {
+    setBusy(format)
+    onError('')
+    try { saveBlob(await statementApi.bulk(Number(periodId), format, divisionId ? Number(divisionId) : undefined), `salary-statements-${periodId}.${format}`) }
+    catch (error) { onError(friendlyError(error)) }
+    finally { setBusy('') }
+  }
+  return <section className="module-body" aria-label="Bulk salary statements">
+    <h3>Download issued statements</h3>
+    <p>Issued statements from finalized payroll in your scope. Maximum 4,000 statements or 128 MB per download.</p>
+    <div className="toolbar">
+      <label className="field"><span>Period</span><select value={periodId} onChange={event => { setPeriodId(event.target.value); setDivisionId('') }} disabled={!!busy}>
+        <option value="">Select period</option>{periods.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select></label>
+      <label className="field"><span>Division</span><select value={divisionId} onChange={event => setDivisionId(event.target.value)} disabled={!!busy}>
+        <option value="">All permitted divisions</option>{divisions.map(id => <option key={id} value={id}>Division #{id}</option>)}
+      </select></label>
+      {['zip', 'pdf', 'xlsx'].map(format => <button type="button" className="btn ghost" key={format} disabled={!periodId || !!busy} onClick={() => download(format)}>
+        {busy === format ? 'Preparing?' : format === 'pdf' ? 'Combined PDF' : format === 'zip' ? 'Individual PDFs (ZIP)' : 'Excel report'}
+      </button>)}
+    </div>
+    {busy && <p role="status">Preparing statement download?</p>}
+  </section>
+}
+
 function StatementsTab({
   statements,
   detail,
@@ -1028,6 +1066,9 @@ function StatementsTab({
                 key={statement.id}
                 className={detail?.statement?.id === statement.id ? 'selected' : ''}
                 onClick={() => onOpen(statement.id)}
+                tabIndex={0}
+                aria-label={`Open statement ${statement.statementNo}`}
+                onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(statement.id) } }}
               >
                 <td>{statement.statementNo}</td>
                 <td>

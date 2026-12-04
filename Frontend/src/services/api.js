@@ -261,6 +261,10 @@ export const payrollApi = {
     return request(`/payroll/batches${query({ periodId })}`, options)
   },
 
+  generationReadiness(periodId, divisionId, runType) {
+    return request(`/payroll/batches/generation-readiness${query({ periodId, divisionId, runType })}`)
+  },
+
   getBatch(id) {
     return request(`/payroll/batches/${id}`)
   },
@@ -356,6 +360,18 @@ export const payrollApi = {
 }
 
 export const reportApi = {
+  dataQuality() { return request('/reports/data-quality') },
+  downloadEmployee(employeeId, kind, format) {
+    return downloadBlob(`/reports/employees/${employeeId}/${kind}/export${query({ format })}`)
+  },
+
+  employeeRevisions(employeeId) {
+    return request(`/reports/employees/${employeeId}/revisions`)
+  },
+
+  downloadSummary(scope, format, periodId, status) {
+    return downloadBlob(`/reports/${scope}-summary/export${query({ periodId, status, format })}`)
+  },
   divisionSummary(periodId) {
     return request(`/reports/division-summary${query({ periodId })}`)
   },
@@ -467,6 +483,9 @@ export const adminRoleApi = {
 }
 
 export const statementApi = {
+  bulk(periodId, format, divisionId) {
+    return downloadBlob(`/statements/bulk${query({ periodId, format, divisionId })}`)
+  },
   list({ periodId, divisionId } = {}, options) {
     return request(`/statements${query({ periodId, divisionId })}`, options)
   },

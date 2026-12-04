@@ -300,15 +300,16 @@ public class AdminUserService {
 
         long actorId = currentUserId();
         assertMayAssign(actorId, scopes, null);
+        Long employeeId = resolveEmployee(request.employeeCode(), scopes.stream().anyMatch(scope -> "SELF".equals(maxScopeOf(scope.roleId()))), null);
 
         Long userId = jdbcTemplate.queryForObject(
                 """
                 INSERT INTO public.users (
-                    username, display_name, email, employee_code,
+                    username, display_name, email, employee_code, employee_id,
                     auth_provider, password_hash, must_change_password, is_active
                 )
                 VALUES (
-                    ?, ?, ?, ?, 'LOCAL',
+                    ?, ?, ?, ?, ?, 'LOCAL',
                     '{bcrypt}' || crypt(?, gen_salt('bf', 10)),
                     true, true
                 )
@@ -319,6 +320,7 @@ public class AdminUserService {
                 displayName,
                 trimToNull(request.email()),
                 trimToNull(request.employeeCode()),
+                employeeId,
                 password
         );
 
@@ -343,6 +345,8 @@ public class AdminUserService {
         String displayName = requireText(
                 request.displayName(), "displayName", MAX_DISPLAY_NAME
         );
+        Long existingEmployee = jdbcTemplate.queryForObject("SELECT employee_id FROM public.users WHERE id = ?", Long.class, userId);
+        Long employeeId = resolveEmployee(request.employeeCode(), before.assignments().stream().anyMatch(a -> "SELF".equals(a.maxScope())), existingEmployee);
 
         jdbcTemplate.update(
                 """
@@ -350,12 +354,14 @@ public class AdminUserService {
                    SET display_name = ?,
                        email = ?,
                        employee_code = ?,
+                       employee_id = ?,
                        updated_at = now()
                  WHERE id = ?
                 """,
                 displayName,
                 trimToNull(request.email()),
                 trimToNull(request.employeeCode()),
+                employeeId,
                 userId
         );
 
@@ -395,6 +401,10 @@ public class AdminUserService {
 
         assertMayAssign(actorId, scopes, userId);
         assertNotLastSystemAdministrator(userId, scopes);
+        if (scopes.stream().anyMatch(scope -> "SELF".equals(maxScopeOf(scope.roleId())))) {
+            Long linked = jdbcTemplate.queryForObject("SELECT count(*) FROM public.users u JOIN public.employees e ON e.id=u.employee_id WHERE u.id = ?", Long.class, userId);
+            if (linked == null || linked == 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A self-service role requires a linked employee.");
+        }
 
         jdbcTemplate.update(
                 "DELETE FROM public.user_role_scopes WHERE user_id = ?",
@@ -809,6 +819,18 @@ public class AdminUserService {
                 roleId,
                 SYSTEM_ROLE
         ));
+    }
+
+    private Long resolveEmployee(String code, boolean required, Long existing) {
+        code = trimToNull(code);
+        if (code == null) {
+            if (required && existing == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Employee code is required for self-service.");
+            return required ? existing : null;
+        }
+        var matches = jdbcTemplate.query("SELECT id FROM public.employees WHERE lower(employee_code)=lower(?) OR lower(hrms_id)=lower(?)",
+                (rs, n) -> rs.getLong("id"), code, code);
+        if (matches.size() != 1) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Employee code must identify one accessible employee.");
+        return matches.get(0);
     }
 
     private boolean needsNoScope(long roleId) {

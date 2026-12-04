@@ -43,6 +43,7 @@ async function mock(page, initialUser, overrides = {}) {
       response = current
     } else if (key === '/api/import/jobs') response = current.activeAssignmentId === 2 ? [] : jobs
     else if (key === '/api/payroll/batches') response = current.activeAssignmentId === 2 ? [] : batches
+    else if (key === '/api/payroll/batches/generation-readiness') response = { periodId: 1, divisionId: 17, runType: url.searchParams.get('runType'), ready: true, employeeCount: 2, affectedEmployees: 0, issues: [], employees: [{ employeeId: 1, employeeCode: 'SYN-1', hrmsId: 'HRMS-1', name: 'Synthetic Employee', issues: [] }] }
     else if (key === '/api/payroll/periods') response = [period]
     else if (key === '/api/divisions/my-scope') response = [{ ...division, id: current.activeAssignment.divisionId, name: current.activeAssignment.divisionName }]
     else if (key === '/api/employees' || key === '/api/statements' || key === '/api/reports/division-summary') response = []
@@ -260,7 +261,7 @@ test('a batch link outside the loaded scope shows an error and never opens its d
   const calls = await mock(page, checker)
   await page.goto('/#/payroll?batchId=20&periodId=1&divisionId=18')
   await expect(page.getByRole('alert')).toContainText('The requested payroll period or division is unavailable in this scope.')
-  await expect(page.getByRole('heading', { name: /^Batch #20/ })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: /^Payroll batch #20/ })).toHaveCount(0)
   expect(calls).not.toContain('/api/payroll/batches/20/summary')
 })
 
@@ -490,7 +491,7 @@ test('admin batch 37 exposes its independent approver, next actor and actual fin
   await page.screenshot({ path: '../.integration.local/dashboard-refined-admin-375.png', fullPage: true })
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/#\/payroll\?batchId=37&periodId=1&divisionId=17$/)
-  await expect(page.getByRole('heading', { name: /^Batch #37 / })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /^Payroll batch #37 / })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Read-only batch context', exact: true })).toContainText('Approved')
   await expect(page.getByRole('button', { name: 'Finalize & lock payroll', exact: true })).toBeVisible()
 })
@@ -604,7 +605,7 @@ for (const width of [1440, 375]) {
     }
     await expect(page.getByRole('button', { name: 'Import approved data #33', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Finalize & lock payroll #21', exact: true }).click()
-    await expect(page.getByRole('heading', { name: /^Batch #21 / })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /^Payroll batch #21 / })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Finalize & lock payroll', exact: true })).toBeVisible()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
@@ -628,3 +629,121 @@ test('a finalization-only active assignment gets Finalizer actions regardless of
   await expect(page.getByRole('button', { name: 'Finalize & lock payroll #21', exact: true })).toBeVisible()
   await expect(page.getByRole('group', { name: 'Workflow filter' }).getByRole('button', { name: /^Approvals/ })).toHaveCount(0)
 })
+
+for (const width of [1440, 375]) {
+  test(`payroll list loads independently of failed readiness and retries without losing batches at ${width}px`, async ({ page }) => {
+    let failed = true
+    let batchLoads = 0
+    await mock(page, maker, {
+      '/api/payroll/batches': route => { batchLoads++; return route.fulfill({ json: batches }) },
+      '/api/payroll/periods/1/scope-summary': route => route.fulfill(failed
+        ? { status: 503, body: 'Synthetic scope readiness unavailable' }
+        : { json: { totalEmployees: 2, activeEligibleEmployees: 2, inactiveOrExcludedEmployees: 0 } }),
+    })
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/#/payroll')
+    await expect(page.getByRole('heading', { name: 'Payroll batches', exact: true })).toBeVisible()
+    await expect(page.getByRole('list', { name: 'Payroll workflow' })).toHaveCount(0)
+    await expect(page.getByLabel('Search batches', { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Load batches', exact: true })).toBeDisabled()
+    await page.locator('#payroll-division-select').selectOption('17')
+    await page.getByRole('button', { name: 'Load batches', exact: true }).click()
+    const table = page.locator('table.payroll-batch-table')
+    await expect(table).toContainText('#21')
+    await expect(table).toContainText('Finalization pending')
+    await expect(page.getByRole('button', { name: 'Generate monthly salary batch', exact: true })).toBeDisabled()
+    const before = batchLoads
+    failed = false
+    await page.getByRole('button', { name: 'Retry readiness check', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Retry readiness check', exact: true })).toHaveCount(0)
+    expect(batchLoads).toBe(before)
+    await expect(table).toContainText('#21')
+    await table.getByRole('row').filter({ hasText: '#21' }).getByRole('button', { name: 'Open batch', exact: true }).click()
+    await expect(page.getByRole('heading', { name: /^Payroll batch #21 / })).toBeVisible()
+    await expect(page.locator('#payroll-division-select')).toHaveCount(0)
+    await expect(page.locator('.payroll-batch-handoff')).toContainText('Finalization pending')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+}
+
+for (const eligible of [0, 2]) {
+  test(`new monthly run requires loaded scope readiness with ${eligible} eligible employees`, async ({ page }) => {
+    await mock(page, maker, {
+      '/api/payroll/batches': route => route.fulfill({ json: [] }),
+      '/api/payroll/periods/1/scope-summary': route => route.fulfill({ json: { totalEmployees: 2, activeEligibleEmployees: eligible, inactiveOrExcludedEmployees: 2 - eligible } }),
+      '/api/payroll/batches/generation-readiness': route => route.fulfill({ json: { periodId: 1, divisionId: 17, runType: 'MONTHLY', ready: eligible > 0, employeeCount: eligible, affectedEmployees: 0, issues: eligible ? [] : ['No eligible employees'], employees: [] } }),
+    })
+    await page.goto('/#/payroll?periodId=1&divisionId=17')
+    await expect(page.getByRole('button', { name: /^Next:/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Generate monthly salary batch', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Load batches', exact: true }).click()
+    const generate = page.getByRole('button', { name: 'Generate monthly salary batch', exact: true })
+    await expect(generate).toBeDisabled()
+    await page.getByRole('button', { name: 'Check readiness', exact: true }).click()
+    if (eligible > 0) await expect(generate).toBeEnabled()
+    else await expect(generate).toBeDisabled()
+  })
+}
+
+test('closed periods keep historical batches available without new-run controls', async ({ page }) => {
+  await mock(page, maker, {
+    '/api/payroll/periods': route => route.fulfill({ json: [{ ...period, status: 'CLOSED' }] }),
+  })
+  await page.goto('/#/payroll?periodId=1&divisionId=17')
+  await page.getByRole('button', { name: 'Load batches', exact: true }).click()
+  await expect(page.locator('table.payroll-batch-table')).toContainText('#21')
+  await expect(page.getByRole('region', { name: 'New payroll run', exact: true })).toHaveCount(0)
+  await expect(page.getByText(/Existing batches remain viewable/)).toBeVisible()
+})
+
+for (const width of [1440, 375]) {
+  test(`employee readiness exposes missing tax before generation and recovers after correction at ${width}px`, async ({ page }) => {
+    let corrected = false
+    let failed = true
+    let mutations = 0
+    await mock(page, maker, {
+      '/api/payroll/batches': route => route.fulfill({ json: [] }),
+      '/api/payroll/batches/generate': route => { mutations++; return route.fulfill({ status: 500 }) },
+      '/api/payroll/batches/generation-readiness': route => route.fulfill(failed ? { status: 503, body: 'Synthetic readiness failure' } : { json: {
+        periodId: 1, divisionId: 17, runType: 'MONTHLY', ready: corrected,
+        employeeCount: 2, affectedEmployees: corrected ? 0 : 1, issues: [],
+        employees: [
+          { employeeId: 1, employeeCode: 'SYN-1', hrmsId: 'HRMS-1', name: 'Synthetic Employee One', issues: corrected ? [] : [{ componentCode: 'INCOME_TAX', message: 'Import an explicit amount for HRMS-1 for this component.' }] },
+          { employeeId: 2, employeeCode: 'SYN-2', hrmsId: 'HRMS-2', name: 'Synthetic Employee Two', issues: [] },
+        ],
+      } }),
+    })
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/#/payroll?periodId=1&divisionId=17')
+    await page.getByRole('button', { name: 'Load batches', exact: true }).click()
+    const generate = page.getByRole('button', { name: 'Generate monthly salary batch', exact: true })
+    await expect(generate).toBeDisabled()
+    await page.getByRole('button', { name: 'Check readiness', exact: true }).click()
+    await expect(page.getByRole('region', { name: 'Employee readiness', exact: true })).toContainText('load employee readiness')
+    await expect(generate).toBeDisabled()
+    failed = false
+    await page.getByRole('button', { name: 'Retry employee readiness', exact: true }).click()
+    const readiness = page.getByRole('region', { name: 'Employee readiness', exact: true })
+    await expect(readiness).toContainText('2 employees in the run')
+    await expect(readiness).toContainText('Readiness blocked')
+    await expect(readiness).toContainText('1 employee affected')
+    const employee = readiness.locator('summary').filter({ hasText: 'Synthetic Employee One' })
+    await employee.focus()
+    await page.keyboard.press('Enter')
+    await expect(readiness.getByText('INCOME_TAX', { exact: true })).toBeVisible()
+    await expect(readiness.getByRole('button', { name: 'Fix inputs', exact: true })).toBeVisible()
+    await expect(generate).toBeDisabled()
+    expect(mutations).toBe(0)
+    const recheck = page.getByRole('button', { name: 'Recheck readiness', exact: true })
+    await recheck.hover()
+    await expect(recheck).toHaveCSS('background-color', 'rgb(224, 255, 194)')
+    await expect(recheck).toHaveCSS('color', 'rgb(6, 71, 52)')
+    await page.screenshot({ path: `../.integration.local/payroll-readiness-${width}.png`, fullPage: true })
+    corrected = true
+    await page.getByRole('button', { name: 'Recheck readiness', exact: true }).click()
+    await expect(readiness).toContainText('Ready to generate')
+    await expect(generate).toBeEnabled()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(mutations).toBe(0)
+  })
+}

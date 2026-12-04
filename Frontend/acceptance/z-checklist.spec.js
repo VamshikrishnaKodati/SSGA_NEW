@@ -51,7 +51,7 @@ test('notifications follow import/payroll handoffs and active division changes o
     await expect(pending).toContainText('Finalization pending')
     await pending.getByRole('button', { name: 'Review payroll finalization', exact: true }).click()
     await expect(finalizer.page).toHaveURL(new RegExp(`batchId=${batch.batchId}&periodId=${periodId}&divisionId=1`))
-    await expect(finalizer.page.getByRole('heading', { name: new RegExp(`^Batch #${batch.batchId} `) })).toBeVisible()
+    await expect(finalizer.page.getByRole('heading', { name: new RegExp(`^Payroll batch #${batch.batchId} `) })).toBeVisible()
     await expect(finalizer.page.getByRole('button', { name: 'Finalize & lock payroll', exact: true })).toBeVisible()
   } finally {
     await Promise.all([maker, checker, finalizer].map(user => user.context.close()))
@@ -66,7 +66,7 @@ test('payroll import shortcut preselects the authorized period and division with
     await maker.page.goto('/#/payroll?periodId=1&divisionId=1')
     await expect(maker.page.locator('#payroll-period-select')).toHaveValue('1')
     await expect(maker.page.locator('#payroll-division-select')).toHaveValue('1')
-    await maker.page.getByRole('button', { name: /Generate salary$/ }).click()
+    await maker.page.getByRole('button', { name: 'Load batches', exact: true }).click()
     await maker.page.getByRole('button', { name: 'Import monthly inputs', exact: true }).click()
     await expect(maker.page.getByLabel('Business operation')).toHaveValue('EMPLOYEES_AND_MONTHLY_PAYROLL')
     await expect(maker.page.getByText(/Import context:/)).toContainText('Synthetic Division 1')

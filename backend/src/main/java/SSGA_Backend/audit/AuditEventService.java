@@ -32,7 +32,7 @@ public class AuditEventService {
                     rs.getObject("division_id", Long.class),
                     rs.getString("reason"),
                     rs.getObject("request_id", java.util.UUID.class),
-                    rs.getString("before_summary"), rs.getString("after_summary")
+                    rs.getString("before_summary"), rs.getString("after_summary"), rs.getString("ip_address")
             );
 
     private final JdbcTemplate jdbcTemplate;
@@ -59,7 +59,7 @@ public class AuditEventService {
 
         StringBuilder sql = new StringBuilder("""
                 SELECT id, occurred_at, user_id, username, action, entity_type,
-                       entity_id, wing_id, division_id, reason, request_id,
+                       entity_id, wing_id, division_id, reason, request_id, ip_address::text AS ip_address,
                        jsonb_strip_nulls(jsonb_build_object(
                            'status',coalesce(old_values->'status',old_values#>'{batch,status}'),
                            'version',coalesce(old_values->'version',old_values#>'{batch,version}'),

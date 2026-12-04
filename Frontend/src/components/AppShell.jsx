@@ -119,6 +119,7 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
 
   return (
     <div className="shell">
+      <a className="skip-link" href="#main-content" onClick={event => { event.preventDefault(); document.getElementById('main-content')?.focus() }}>Skip to main content</a>
       <aside className={`shell-sidebar${navOpen ? ' open' : ''}`} aria-label="Primary navigation">
         <div className="shell-brand">
           <img src="/hmwssb-logo.png" alt="HMWSSB" className="brand-logo" />
@@ -218,7 +219,7 @@ export default function AppShell({ user, onSignOut, onSessionExpired, onRoleChan
           </button>
         </header>
 
-        <main className="shell-content">
+        <main id="main-content" className="shell-content" tabIndex={-1}>
           {roleSwitchError && (
             <div className="shell-role-error" role="alert">{roleSwitchError}</div>
           )}

@@ -102,3 +102,10 @@ See [integration testing](../Docs/integration-testing.md) for the disposable dat
 `55_import_scope_snapshot.sql` is a new, additive migration tested only on disposable copies. It binds new imports to server-derived immutable upload scope and restricts jobs and related records. Existing jobs have unknown scope and become inaccessible to non-organization callers until a separately reviewed provenance backfill. Review that compatibility impact before applying it to an existing database. Do not auto-replay historical reset scripts.
 
 `56_import_contract_versions.sql` is also additive and not yet applied to the existing database. Its contract literals must match `backend/src/main/resources/import-contract.json`; the current value is 3.
+
+
+## Reset and request-audit development rollout (4 December 2026)
+
+The clean manifest includes `32_add_password_reset_tokens.sql` and `60_audit_request_context.sql`. Both were applied locally after a schema-only backup; employee, salary, transaction, user and assignment counts were unchanged. Migration 60 captures future request IP/UUID attribution and records its own version. It does not backfill historical metadata.
+
+Installed migration numbers can be non-contiguous: migrations 55-57 still have a separate legacy-scope/provenance decision even though 59/60 are present locally. Inspect exact installed objects and the explicit rollout record; do not assume the maximum version means every earlier migration was applied, and do not replay master reset/demo files.

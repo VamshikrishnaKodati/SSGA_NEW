@@ -63,9 +63,13 @@ public class SecurityConfig {
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             SecurityContextRepository securityContextRepository,
-            CsrfTokenRepository csrfTokenRepository) throws Exception {
+            CsrfTokenRepository csrfTokenRepository,
+            SsgaUserDetailsService users,
+            SSGA_Backend.security.ActiveRoleAssignmentService assignments) throws Exception {
 
         http
+            .addFilterBefore(new SSGA_Backend.security.ActiveSessionFilter(users, assignments),
+                    org.springframework.security.web.access.intercept.AuthorizationFilter.class)
             .csrf(csrf -> csrf.csrfTokenRepository(csrfTokenRepository))
             .logout(logout -> logout
                 .logoutUrl("/api/auth/logout")
@@ -77,7 +81,7 @@ public class SecurityConfig {
             )
             .authorizeHttpRequests(auth -> auth
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                .requestMatchers("/", "/api/health", "/api/auth/login", "/api/auth/csrf").permitAll()
+                .requestMatchers("/", "/api/health", "/api/auth/login", "/api/auth/csrf", "/api/auth/forgot-password", "/api/auth/reset-password").permitAll()
                 .anyRequest().authenticated()
             )
             // Without this, anonymous calls get Spring's default 403, which reads

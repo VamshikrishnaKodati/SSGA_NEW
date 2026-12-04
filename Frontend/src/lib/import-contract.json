@@ -1,0 +1,1204 @@
+{
+  "version": 3,
+  "identityPolicy": "SERVER_TEMP_HRMS_UNTIL_AUTHORIZED_PERMANENT",
+  "totals": [
+    "gross",
+    "totalDeductions",
+    "net"
+  ],
+  "ignoredSourceFields": [
+    "Validation Status"
+  ],
+  "money": {
+    "scale": 2,
+    "rounding": "Reject excess precision; retain existing application policy"
+  },
+  "operations": [
+    {
+      "type": "EMPLOYEE_MASTER",
+      "label": "Register new employees",
+      "registration": true,
+      "layouts": [],
+      "fields": [
+        {
+          "key": "employeeCode",
+          "label": "Employee code"
+        },
+        {
+          "key": "hrmsId",
+          "label": "HRMS ID"
+        },
+        {
+          "key": "employeeName",
+          "label": "Employee name"
+        },
+        {
+          "key": "designation",
+          "label": "Designation"
+        },
+        {
+          "key": "wing",
+          "label": "Wing"
+        },
+        {
+          "key": "division",
+          "label": "Division code or name"
+        },
+        {
+          "key": "divisionId",
+          "label": "Division ID (legacy, optional)"
+        },
+        {
+          "key": "dateOfJoining",
+          "label": "Date of joining"
+        },
+        {
+          "key": "dateOfBirth",
+          "label": "Date of birth"
+        },
+        {
+          "key": "employmentType",
+          "label": "Employment type"
+        },
+        {
+          "key": "payScale",
+          "label": "Pay scale"
+        },
+        {
+          "key": "basicPay",
+          "label": "Basic pay"
+        },
+        {
+          "key": "contact",
+          "label": "Contact"
+        },
+        {
+          "key": "pan",
+          "label": "PAN"
+        },
+        {
+          "key": "aadhaar",
+          "label": "Aadhaar"
+        },
+        {
+          "key": "pf",
+          "label": "PF number"
+        },
+        {
+          "key": "nps",
+          "label": "NPS number"
+        },
+        {
+          "key": "gpf",
+          "label": "GPF number"
+        },
+        {
+          "key": "email",
+          "label": "Email"
+        },
+        {
+          "key": "employeeStatus",
+          "label": "Employee status"
+        },
+        {
+          "key": "bankAccount",
+          "label": "Bank account"
+        },
+        {
+          "key": "ifscCode",
+          "label": "IFSC code"
+        },
+        {
+          "key": "bankName",
+          "label": "Bank name"
+        },
+        {
+          "key": "branch",
+          "label": "Branch"
+        }
+      ],
+      "options": [
+        {
+          "key": "dateFormat",
+          "label": "Date format",
+          "kind": "text"
+        },
+        {
+          "key": "divisionDefault",
+          "label": "Default Division code or name",
+          "kind": "text"
+        }
+      ],
+      "groups": [
+        {
+          "choices": [
+            [
+              "employeeName"
+            ]
+          ],
+          "message": "Map Employee name."
+        },
+        {
+          "choices": [
+            [
+              "division"
+            ],
+            [
+              "divisionId"
+            ],
+            [
+              "$divisionDefault"
+            ]
+          ],
+          "message": "Map Division code or name, or set a default Division."
+        }
+      ],
+      "guidance": "New employees need a name and an authorized Division code/name. Missing HRMS IDs receive a server-assigned T-#### identity at commit. Existing employee master data is preserved.",
+      "preparation": [
+        {
+          "message": "Employee name is required for each new registration."
+        },
+        {
+          "message": "Use an authorized Division code or name from Lookups, or set a default Division in SSGA. Prefer the exact code if names are ambiguous."
+        },
+        {
+          "message": "Enter HRMS IDs when available. Missing HRMS IDs receive a server-assigned T-#### identity at commit."
+        }
+      ]
+    },
+    {
+      "type": "EMPLOYEE_MASTER_AND_COMPONENTS",
+      "label": "Register employees with salary setup",
+      "registration": true,
+      "layouts": [
+        "LONG",
+        "WIDE"
+      ],
+      "fields": [
+        {
+          "key": "employeeCode",
+          "label": "Employee code"
+        },
+        {
+          "key": "hrmsId",
+          "label": "HRMS ID"
+        },
+        {
+          "key": "employeeName",
+          "label": "Employee name"
+        },
+        {
+          "key": "designation",
+          "label": "Designation"
+        },
+        {
+          "key": "wing",
+          "label": "Wing"
+        },
+        {
+          "key": "division",
+          "label": "Division code or name"
+        },
+        {
+          "key": "divisionId",
+          "label": "Division ID (legacy, optional)"
+        },
+        {
+          "key": "dateOfJoining",
+          "label": "Date of joining"
+        },
+        {
+          "key": "dateOfBirth",
+          "label": "Date of birth"
+        },
+        {
+          "key": "employmentType",
+          "label": "Employment type"
+        },
+        {
+          "key": "payScale",
+          "label": "Pay scale"
+        },
+        {
+          "key": "contact",
+          "label": "Contact"
+        },
+        {
+          "key": "pan",
+          "label": "PAN"
+        },
+        {
+          "key": "aadhaar",
+          "label": "Aadhaar"
+        },
+        {
+          "key": "pf",
+          "label": "PF number"
+        },
+        {
+          "key": "nps",
+          "label": "NPS number"
+        },
+        {
+          "key": "gpf",
+          "label": "GPF number"
+        },
+        {
+          "key": "email",
+          "label": "Email"
+        },
+        {
+          "key": "employeeStatus",
+          "label": "Employee status"
+        },
+        {
+          "key": "bankAccount",
+          "label": "Bank account"
+        },
+        {
+          "key": "ifscCode",
+          "label": "IFSC code"
+        },
+        {
+          "key": "bankName",
+          "label": "Bank name"
+        },
+        {
+          "key": "branch",
+          "label": "Branch"
+        },
+        {
+          "key": "effectiveFrom",
+          "label": "Effective from"
+        },
+        {
+          "key": "effectiveTo",
+          "label": "Effective to"
+        },
+        {
+          "key": "componentCode",
+          "label": "Component code"
+        },
+        {
+          "key": "componentName",
+          "label": "Component name"
+        },
+        {
+          "key": "category",
+          "label": "Category"
+        },
+        {
+          "key": "amount",
+          "label": "Amount"
+        },
+        {
+          "key": "gross",
+          "label": "Gross Earnings (reconciliation)"
+        },
+        {
+          "key": "totalDeductions",
+          "label": "Total deductions (reconciliation)"
+        },
+        {
+          "key": "net",
+          "label": "Net Pay (reconciliation)"
+        }
+      ],
+      "options": [
+        {
+          "key": "layout",
+          "label": "Layout",
+          "kind": "select",
+          "choices": [
+            "LONG",
+            "WIDE"
+          ]
+        },
+        {
+          "key": "dateFormat",
+          "label": "Date format",
+          "kind": "text"
+        },
+        {
+          "key": "effectiveFromDefault",
+          "label": "Default effective from (YYYY-MM-DD)",
+          "kind": "date"
+        },
+        {
+          "key": "divisionDefault",
+          "label": "Default Division code or name",
+          "kind": "text"
+        }
+      ],
+      "groups": [
+        {
+          "choices": [
+            [
+              "employeeName"
+            ]
+          ],
+          "message": "Map Employee name."
+        },
+        {
+          "choices": [
+            [
+              "division"
+            ],
+            [
+              "divisionId"
+            ],
+            [
+              "$divisionDefault"
+            ]
+          ],
+          "message": "Map Division code or name, or set a default Division."
+        },
+        {
+          "choices": [
+            [
+              "componentCode"
+            ]
+          ],
+          "message": "Map Component code.",
+          "layout": "LONG"
+        },
+        {
+          "choices": [
+            [
+              "amount"
+            ]
+          ],
+          "message": "Map Amount.",
+          "layout": "LONG"
+        },
+        {
+          "choices": [
+            [
+              "$components"
+            ]
+          ],
+          "message": "Map at least one recognized salary component column for WIDE layout.",
+          "layout": "WIDE"
+        },
+        {
+          "choices": [
+            [
+              "effectiveFrom"
+            ],
+            [
+              "$effectiveFromDefault"
+            ]
+          ],
+          "message": "Map Effective from or set a default effective date."
+        },
+        {
+          "choices": [
+            [
+              "employeeCode"
+            ],
+            [
+              "hrmsId"
+            ]
+          ],
+          "message": "LONG registration needs a stable employee code or HRMS ID to group component rows. Use WIDE for registrations without identifiers.",
+          "layout": "LONG"
+        }
+      ],
+      "guidance": "New employees need a name and an authorized Division code/name. Missing HRMS IDs receive a server-assigned T-#### identity at commit. Existing employee master data is preserved.",
+      "preparation": [
+        {
+          "message": "Employee name is required for each new registration."
+        },
+        {
+          "message": "Use an authorized Division code or name from Lookups, or set a default Division in SSGA. Prefer the exact code if names are ambiguous."
+        },
+        {
+          "message": "Enter HRMS IDs when available. Missing HRMS IDs receive a server-assigned T-#### identity at commit."
+        },
+        {
+          "layout": "WIDE",
+          "message": "Fill at least one recognized salary component column from Lookups; leave non-applicable amounts blank."
+        },
+        {
+          "message": "Include a recognized component code and amount on each row.",
+          "layout": "LONG"
+        },
+        {
+          "layout": "LONG",
+          "message": "Include an employee code or HRMS ID on each LONG row so component rows can be grouped."
+        },
+        {
+          "message": "Provide an effective date, or set a default effective date in SSGA."
+        }
+      ]
+    },
+    {
+      "type": "SALARY_ENTITLEMENTS",
+      "label": "Update existing salary setup",
+      "registration": false,
+      "layouts": [
+        "LONG",
+        "WIDE"
+      ],
+      "fields": [
+        {
+          "key": "employeeCode",
+          "label": "Employee code"
+        },
+        {
+          "key": "hrmsId",
+          "label": "HRMS ID"
+        },
+        {
+          "key": "employeeName",
+          "label": "Employee name"
+        },
+        {
+          "key": "division",
+          "label": "Division code or name"
+        },
+        {
+          "key": "divisionId",
+          "label": "Division ID (legacy, optional)"
+        },
+        {
+          "key": "effectiveFrom",
+          "label": "Effective from"
+        },
+        {
+          "key": "effectiveTo",
+          "label": "Effective to"
+        },
+        {
+          "key": "componentCode",
+          "label": "Component code"
+        },
+        {
+          "key": "componentName",
+          "label": "Component name"
+        },
+        {
+          "key": "category",
+          "label": "Category"
+        },
+        {
+          "key": "amount",
+          "label": "Amount"
+        },
+        {
+          "key": "aadhaar",
+          "label": "aadhaar"
+        },
+        {
+          "key": "pan",
+          "label": "pan"
+        },
+        {
+          "key": "contact",
+          "label": "contact"
+        },
+        {
+          "key": "email",
+          "label": "email"
+        },
+        {
+          "key": "pf",
+          "label": "pf"
+        },
+        {
+          "key": "nps",
+          "label": "nps"
+        },
+        {
+          "key": "gpf",
+          "label": "gpf"
+        },
+        {
+          "key": "gross",
+          "label": "Gross Earnings (reconciliation)"
+        },
+        {
+          "key": "totalDeductions",
+          "label": "Total deductions (reconciliation)"
+        },
+        {
+          "key": "net",
+          "label": "Net Pay (reconciliation)"
+        }
+      ],
+      "options": [
+        {
+          "key": "layout",
+          "label": "Layout",
+          "kind": "select",
+          "choices": [
+            "LONG",
+            "WIDE"
+          ]
+        },
+        {
+          "key": "dateFormat",
+          "label": "Date format",
+          "kind": "text"
+        },
+        {
+          "key": "effectiveFromDefault",
+          "label": "Default effective from (YYYY-MM-DD)",
+          "kind": "date"
+        }
+      ],
+      "groups": [
+        {
+          "choices": [
+            [
+              "employeeCode"
+            ],
+            [
+              "hrmsId"
+            ]
+          ],
+          "message": "Map HRMS ID or Employee code."
+        },
+        {
+          "choices": [
+            [
+              "componentCode"
+            ]
+          ],
+          "message": "Map Component code.",
+          "layout": "LONG"
+        },
+        {
+          "choices": [
+            [
+              "amount"
+            ]
+          ],
+          "message": "Map Amount.",
+          "layout": "LONG"
+        },
+        {
+          "choices": [
+            [
+              "$components"
+            ]
+          ],
+          "message": "Map at least one recognized salary component column for WIDE layout.",
+          "layout": "WIDE"
+        },
+        {
+          "choices": [
+            [
+              "effectiveFrom"
+            ],
+            [
+              "$effectiveFromDefault"
+            ]
+          ],
+          "message": "Map Effective from or set a default effective date."
+        }
+      ],
+      "guidance": "Existing employees only. WIDE maps amount columns to approved component codes; LONG needs component code and amount on each row. Set an effective date.",
+      "preparation": [
+        {
+          "message": "Supply an employee reference that resolves uniquely to an existing employee. Supplied identifiers must agree."
+        },
+        {
+          "layout": "WIDE",
+          "message": "Fill at least one recognized salary component column from Lookups; leave non-applicable amounts blank."
+        },
+        {
+          "message": "Include a recognized component code and amount on each row.",
+          "layout": "LONG"
+        },
+        {
+          "message": "Provide an effective date, or set a default effective date in SSGA."
+        }
+      ]
+    },
+    {
+      "type": "PAYROLL_HISTORY",
+      "label": "Import historical payroll",
+      "registration": false,
+      "layouts": [
+        "LONG"
+      ],
+      "fields": [
+        {
+          "key": "employeeCode",
+          "label": "Employee code"
+        },
+        {
+          "key": "hrmsId",
+          "label": "HRMS ID"
+        },
+        {
+          "key": "employeeName",
+          "label": "Employee name"
+        },
+        {
+          "key": "division",
+          "label": "Division code or name"
+        },
+        {
+          "key": "divisionId",
+          "label": "Division ID (legacy, optional)"
+        },
+        {
+          "key": "period",
+          "label": "Period"
+        },
+        {
+          "key": "payrollMonth",
+          "label": "Payroll month"
+        },
+        {
+          "key": "payrollYear",
+          "label": "Payroll year"
+        },
+        {
+          "key": "componentCode",
+          "label": "Component code"
+        },
+        {
+          "key": "componentName",
+          "label": "Component name"
+        },
+        {
+          "key": "category",
+          "label": "Category"
+        },
+        {
+          "key": "amount",
+          "label": "Amount"
+        },
+        {
+          "key": "gross",
+          "label": "Gross"
+        },
+        {
+          "key": "totalDeductions",
+          "label": "Total deductions"
+        },
+        {
+          "key": "net",
+          "label": "Net"
+        },
+        {
+          "key": "transactionStatus",
+          "label": "Transaction status"
+        },
+        {
+          "key": "aadhaar",
+          "label": "aadhaar"
+        },
+        {
+          "key": "pan",
+          "label": "pan"
+        },
+        {
+          "key": "contact",
+          "label": "contact"
+        },
+        {
+          "key": "email",
+          "label": "email"
+        },
+        {
+          "key": "pf",
+          "label": "pf"
+        },
+        {
+          "key": "nps",
+          "label": "nps"
+        },
+        {
+          "key": "gpf",
+          "label": "gpf"
+        }
+      ],
+      "options": [
+        {
+          "key": "layout",
+          "label": "Layout",
+          "kind": "select",
+          "choices": [
+            "LONG",
+            "WIDE"
+          ]
+        },
+        {
+          "key": "dateFormat",
+          "label": "Date format",
+          "kind": "text"
+        },
+        {
+          "key": "periodYearDefault",
+          "label": "Default period year",
+          "kind": "number"
+        },
+        {
+          "key": "periodMonthDefault",
+          "label": "Default period month",
+          "kind": "number"
+        }
+      ],
+      "groups": [
+        {
+          "choices": [
+            [
+              "employeeCode"
+            ],
+            [
+              "hrmsId"
+            ]
+          ],
+          "message": "Map HRMS ID or Employee code."
+        },
+        {
+          "choices": [
+            [
+              "componentCode"
+            ]
+          ],
+          "message": "Map Component code."
+        },
+        {
+          "choices": [
+            [
+              "amount"
+            ]
+          ],
+          "message": "Map Amount."
+        },
+        {
+          "choices": [
+            [
+              "period"
+            ],
+            [
+              "payrollMonth",
+              "payrollYear"
+            ],
+            [
+              "payrollMonth",
+              "$periodYearDefault"
+            ],
+            [
+              "$periodMonthDefault",
+              "payrollYear"
+            ],
+            [
+              "$periodMonthDefault",
+              "$periodYearDefault"
+            ]
+          ],
+          "message": "Map a period or supply month and year defaults."
+        }
+      ],
+      "guidance": "Historical component detail only; this does not generate monthly payroll or replace finalized payroll.",
+      "preparation": [
+        {
+          "message": "Supply an employee reference that resolves uniquely to an existing employee. Supplied identifiers must agree."
+        },
+        {
+          "message": "Include a recognized component code and amount on each row."
+        },
+        {
+          "message": "Provide the historical pay period, or set month and year defaults in SSGA."
+        }
+      ]
+    },
+    {
+      "type": "SALARY_REVISIONS",
+      "label": "Import salary revisions",
+      "registration": false,
+      "layouts": [],
+      "fields": [
+        {
+          "key": "employeeCode",
+          "label": "Employee code"
+        },
+        {
+          "key": "hrmsId",
+          "label": "HRMS ID"
+        },
+        {
+          "key": "employeeName",
+          "label": "Employee name"
+        },
+        {
+          "key": "effectiveFrom",
+          "label": "Effective from"
+        },
+        {
+          "key": "componentCode",
+          "label": "Component code"
+        },
+        {
+          "key": "componentName",
+          "label": "Component name"
+        },
+        {
+          "key": "oldAmount",
+          "label": "Old amount"
+        },
+        {
+          "key": "newAmount",
+          "label": "New amount"
+        },
+        {
+          "key": "amount",
+          "label": "Amount"
+        },
+        {
+          "key": "reason",
+          "label": "Reason"
+        },
+        {
+          "key": "aadhaar",
+          "label": "aadhaar"
+        },
+        {
+          "key": "pan",
+          "label": "pan"
+        },
+        {
+          "key": "contact",
+          "label": "contact"
+        },
+        {
+          "key": "email",
+          "label": "email"
+        },
+        {
+          "key": "pf",
+          "label": "pf"
+        },
+        {
+          "key": "nps",
+          "label": "nps"
+        },
+        {
+          "key": "gpf",
+          "label": "gpf"
+        }
+      ],
+      "options": [
+        {
+          "key": "dateFormat",
+          "label": "Date format",
+          "kind": "text"
+        },
+        {
+          "key": "effectiveFromDefault",
+          "label": "Default effective from (YYYY-MM-DD)",
+          "kind": "date"
+        }
+      ],
+      "groups": [
+        {
+          "choices": [
+            [
+              "employeeCode"
+            ],
+            [
+              "hrmsId"
+            ]
+          ],
+          "message": "Map HRMS ID or Employee code."
+        },
+        {
+          "choices": [
+            [
+              "componentCode"
+            ]
+          ],
+          "message": "Map Component code."
+        },
+        {
+          "choices": [
+            [
+              "newAmount"
+            ],
+            [
+              "amount"
+            ]
+          ],
+          "message": "Map New amount or Amount."
+        },
+        {
+          "choices": [
+            [
+              "effectiveFrom"
+            ],
+            [
+              "$effectiveFromDefault"
+            ]
+          ],
+          "message": "Map Effective from or set a default effective date."
+        }
+      ],
+      "guidance": "Existing employees only; changes require review and approval.",
+      "preparation": [
+        {
+          "message": "Supply an employee reference that resolves uniquely to an existing employee. Supplied identifiers must agree."
+        },
+        {
+          "message": "Include a recognized component code and amount on each row."
+        },
+        {
+          "message": "Provide an effective date, or set a default effective date in SSGA."
+        }
+      ]
+    },
+    {
+      "type": "EMPLOYEES_AND_MONTHLY_PAYROLL",
+      "label": "Employees + monthly payroll",
+      "registration": true,
+      "layouts": [
+        "LONG",
+        "WIDE"
+      ],
+      "fields": [
+        {
+          "key": "employeeCode",
+          "label": "Employee code"
+        },
+        {
+          "key": "hrmsId",
+          "label": "HRMS ID"
+        },
+        {
+          "key": "employeeName",
+          "label": "Employee name"
+        },
+        {
+          "key": "designation",
+          "label": "Designation"
+        },
+        {
+          "key": "wing",
+          "label": "Wing"
+        },
+        {
+          "key": "division",
+          "label": "Division code or name"
+        },
+        {
+          "key": "divisionId",
+          "label": "Division ID (legacy, optional)"
+        },
+        {
+          "key": "dateOfJoining",
+          "label": "Date of joining"
+        },
+        {
+          "key": "dateOfBirth",
+          "label": "Date of birth"
+        },
+        {
+          "key": "employmentType",
+          "label": "Employment type"
+        },
+        {
+          "key": "payScale",
+          "label": "Pay scale"
+        },
+        {
+          "key": "contact",
+          "label": "Contact"
+        },
+        {
+          "key": "pan",
+          "label": "PAN"
+        },
+        {
+          "key": "aadhaar",
+          "label": "Aadhaar"
+        },
+        {
+          "key": "pf",
+          "label": "PF number"
+        },
+        {
+          "key": "nps",
+          "label": "NPS number"
+        },
+        {
+          "key": "gpf",
+          "label": "GPF number"
+        },
+        {
+          "key": "email",
+          "label": "Email"
+        },
+        {
+          "key": "employeeStatus",
+          "label": "Employee status"
+        },
+        {
+          "key": "bankAccount",
+          "label": "Bank account"
+        },
+        {
+          "key": "ifscCode",
+          "label": "IFSC code"
+        },
+        {
+          "key": "bankName",
+          "label": "Bank name"
+        },
+        {
+          "key": "branch",
+          "label": "Branch"
+        },
+        {
+          "key": "componentCode",
+          "label": "Component code"
+        },
+        {
+          "key": "componentName",
+          "label": "Component name"
+        },
+        {
+          "key": "category",
+          "label": "Category"
+        },
+        {
+          "key": "amount",
+          "label": "Amount"
+        },
+        {
+          "key": "gross",
+          "label": "Gross Earnings (reconciliation)"
+        },
+        {
+          "key": "totalDeductions",
+          "label": "Total deductions (reconciliation)"
+        },
+        {
+          "key": "net",
+          "label": "Net Pay (reconciliation)"
+        }
+      ],
+      "options": [
+        {
+          "key": "layout",
+          "label": "Layout",
+          "kind": "select",
+          "choices": [
+            "LONG",
+            "WIDE"
+          ]
+        },
+        {
+          "key": "payrollPeriodId",
+          "label": "Open payroll period",
+          "kind": "period"
+        },
+        {
+          "key": "dateFormat",
+          "label": "Date format",
+          "kind": "text"
+        },
+        {
+          "key": "divisionDefault",
+          "label": "Default Division code or name",
+          "kind": "text"
+        }
+      ],
+      "groups": [
+        {
+          "choices": [
+            [
+              "employeeName"
+            ]
+          ],
+          "message": "Map Employee name."
+        },
+        {
+          "choices": [
+            [
+              "division"
+            ],
+            [
+              "divisionId"
+            ],
+            [
+              "$divisionDefault"
+            ]
+          ],
+          "message": "Map Division code or name, or set a default Division."
+        },
+        {
+          "choices": [
+            [
+              "componentCode"
+            ]
+          ],
+          "message": "Map Component code.",
+          "layout": "LONG"
+        },
+        {
+          "choices": [
+            [
+              "amount"
+            ]
+          ],
+          "message": "Map Amount.",
+          "layout": "LONG"
+        },
+        {
+          "choices": [
+            [
+              "$components"
+            ]
+          ],
+          "message": "Map at least one recognized salary component column for WIDE layout.",
+          "layout": "WIDE"
+        },
+        {
+          "choices": [
+            [
+              "$payrollPeriodId"
+            ]
+          ],
+          "message": "Choose the open payroll period this monthly payroll belongs to."
+        }
+      ],
+      "guidance": "One open payroll period per import. Existing employees are matched, missing employees are created, and WIDE/EACH component column becomes a DRAFT monthly payroll line for that Division. Gross Earnings, Total Deductions and Net Pay are reconciliation totals, not components.",
+      "preparation": [
+        {
+          "message": "Employee name is required for each new registration."
+        },
+        {
+          "message": "Use an authorized Division code or name from Lookups, or set a default Division in SSGA. Prefer the exact code if names are ambiguous."
+        },
+        {
+          "message": "Enter HRMS IDs when available. Missing HRMS IDs receive a server-assigned T-#### identity at commit."
+        },
+        {
+          "layout": "WIDE",
+          "message": "Fill at least one recognized salary component column from Lookups; leave non-applicable amounts blank."
+        },
+        {
+          "message": "Include a recognized component code and amount on each row.",
+          "layout": "LONG"
+        },
+        {
+          "layout": "LONG",
+          "message": "Include an employee code or HRMS ID on each LONG row so component rows can be grouped."
+        },
+        {
+          "message": "Choose an open payroll period in SSGA; dates come from that period."
+        }
+      ]
+    }
+  ],
+  "preparationNotes": [
+    "Keep identifiers as text to preserve leading zeros. Other employment, identity and bank details are optional; supplied values must be valid.",
+    "Gross earnings, total deductions and net pay are reconciliation only; keep them out of salary component mapping."
+  ],
+  "afterUpload": "After upload: Map columns and defaults, then Validate and Submit for approval. A separate Finance Finalizer imports approved data. Source Validation Status is ignored; server-side validation remains the final check."
+}

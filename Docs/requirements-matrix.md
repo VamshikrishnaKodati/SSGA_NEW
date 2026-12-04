@@ -1,3 +1,5 @@
+> **4 December 2026 update:** the November 26 inventory below is historical. The full SRS v1.0 has now been read. The current 16-item implementation/verification register is appended at the end; December 3 evidence in `integration-testing.md` supersedes earlier test counts.
+
 # Requirements matrix - 26 November 2026
 
 Latest evidence: the clean-bootstrap and schema-clone integration milestones are described in [integration testing](integration-testing.md) and [status](project-status.md). No full SRS was supplied.
@@ -34,3 +36,42 @@ Reference: user's supplied continuation requirements and the two existing workfl
 | PERF-1 About 4,000 employees across 6/50, measured response targets | no representative load harness found | none run | Blocked on full SRS target and disposable seeded DB. No performance/compliance claim. |
 
 This is a continuation inventory, not a full security audit. See [status](project-status.md) for exact commands, pre-existing failures and limitations.
+
+
+## Requested 16-item implementation register ? 4 December 2026
+
+This register follows the user's exact 16-item scope. Implemented, tested and deployed are separate states. No policy values or production data corrections are inferred.
+
+| # | Task | Implementation / check | Current evidence |
+|---|---|---|---|
+| 1 | Salary revision history | Scoped employee revision API and report show recorded old/new amounts, effective date, status and reason. | Browser and real API/scope checks passed. |
+| 2 | Bulk statement formats | Issued/finalized snapshots package as combined PDF, individual-PDF ZIP or component-detail Excel. Per-row access checks, 4,000-statement/128-MB bounds and download audit. | Combined PDF, ZIP and Excel validated with two employees; full 4,000-statement ZIP request passed. |
+| 3 | Report PDF and Excel | Division, Wing, organization, employee history, revision history and monthly comparisons support CSV/XLSX/PDF; relevant period/status filters are preserved. Excel text is never a formula. | Formatter tests, browser downloads and all 18 real report-format combinations passed. |
+| 4 | Wing export mismatch | Wing export uses server-side Wing aggregation rather than downloading Division rows. | Paise-total unit test and browser export/period checks passed. |
+| 5 | Report reconciliation | Division totals use actual finalized transactions and distinct employees, matching organization summary semantics; Wing sums the same rows. | Real API/database reconciliation and 4,000-employee count/total assertions passed. |
+| 6 | Import integrity | New isolated cases cover frozen mapping, concurrent jobs, synthetic mid-import failure, rollback and retry. Existing version guards remain authoritative. | Concurrent jobs, frozen mapping, mid-import rollback and idempotent retry passed on disposable data. |
+| 7 | Statement integrity/history | Batch lock serializes issuance/reissue; stale reissue is rejected, required supersession metadata is retained, and stored PDF bytes are checksum-verified before download/packaging. | Frozen PDF, concurrent reissue, stored-byte/corruption/path tests and real package checks passed. |
+| 8 | Authentication lifecycle | Anonymous reset endpoints retain CSRF; unknown users do not cause lookup errors; token consumption is conditional/atomic; existing 10-character admin minimum is reused; mutable accounts/scopes rechecked. | Disabled/revoked-session unit and real reset/expiry/lockout/deactivation/revocation checks passed. No attempt-lockout threshold invented. |
+| 9 | Authorization boundaries | Fresh active-assignment permissions replace stale session authorities; report exports require both read/export permissions; bulk denies self-only access. | Five integration cases and new direct export/self-only/cross-Division/revocation checks passed. Existing unlinked SELF accounts are reported below. |
+| 10 | Deployment security | Source review, safe error/log defaults, secure production-cookie profile and frontend security headers; read-only config checker added. | Static source checks passed. Remote TLS/cookies, storage encryption and production secret handling remain unverified: the user confirmed no deployment exists and requested development first. |
+| 11 | Audit coverage | Existing master/workflow/statement events reviewed; report exports added; peer IP and server-generated request ID captured by additive migration 60; audit UI exposes recorded IP. | New export events carry peer IP/request IDs in real checks. Local app cannot update/delete audit or bypass RLS. 385 historical audit entries have no recorded IP; none are fabricated/backfilled. Full denied/view-event coverage and retention are not certified. |
+| 12 | Data quality | Read-only scoped findings for missing identifiers, invalid/inactive Division mapping, future birth dates, amount reconciliation and overlapping salary values. | UI/read-only API checks passed. Local 120-employee read-only profile found zero issues in five employee/salary checks; four existing active SELF accounts lack employee links and need authoritative owner mappings. No records were corrected automatically. |
+| 13 | Search/filter/dashboard verification | Existing regression suite plus period-preserving export checks, missing-value handling and shared Wing totals. | 74 frontend unit tests and 50 mocked browser regressions passed, plus real workflow/readiness scenarios. No production counts claimed. |
+| 14 | Accessibility | Shared sortable controls and actionable rows support keyboard input; dialog/drawer focus containment and restoration, skip link and report-state semantics added. | New desktop/mobile/keyboard/focus checks passed. Full assistive-technology certification not claimed. |
+| 15 | 4,000-employee performance | Guarded synthetic load across 6 Wings/50 Divisions, four sessions, monthly generation/finalization, PDFs, concurrent reads and bulk ZIP; measured result artifact. | Passed: 4,000 employees, 6 Wings, 50 Divisions, 4 sessions; 32 reads p95 2.631 s / max 2.667 s; monthly generation 98.760 s; workflow/PDF phase 128.726 s; bulk ZIP 27.523 s / 70,665,877 bytes; zero errors. Local synthetic measurement, not a production SLA. |
+| 16 | Requirements evidence | This exact 16-item register, integration runbook and machine-readable release-suite outcomes track remaining limits. | 140 backend tests, 74 frontend tests, 7 Python checks, 50 mocked browser checks, 5 integration cases, 17 broad + 2 corrected focused acceptance cases, 2 payroll/PDF cases, 8 release cases and original import test passed. Broad-run fixture failures are preserved in logs and resolved by the focused rerun. |
+
+### Deployment and compatibility
+
+- No original payroll records, global role grants or live legacy import scopes are changed by the tests. Existing source changes are preserved.
+- Clean test bootstrap now includes existing migration 32 (reset columns) and new migration 60 (audit request attribution). Both were applied to the local development database after schema backup; employee/salary/transaction/user/assignment counts were unchanged. Other existing databases need them before using the new features; migrations 55-57 still require the previously identified legacy-scope/backfill decision.
+- Production profile requires an explicitly supplied `SSGA_SESSION_TIMEOUT`; its value remains a business/operations decision. HTTPS ingress, encryption and backup policy require actual deployment evidence.
+- Recorded percent/whole-rupee policies are preserved. No new salary, tax, proration, reversal, transfer or retention policy was introduced.
+
+### Development handoff
+
+The user explicitly deferred deployment until development is complete. Source security configuration is checked; remote TLS/cookies/encryption are consequently not marked complete. The local backend runs the release-tested JAR from `.integration.local/app-runtime/ssga-backend-remaining16.jar`; frontend and API-proxy health returned 200 after restart. Existing sessions may need sign-in again.
+
+Actual source findings requiring provenance, not automatic repair: four SELF accounts lack an employee link; 385 historical audit rows lack IP attribution. The new account validation prevents new invalid SELF links, and migration 60 captures request metadata for future audited activity.
+
+Approval evidence: the user authorized the 16 development tasks and then explicitly said there is no deployment yet and development should continue first. This is not approval of unresolved payroll, legacy-data mapping or retention policies. Current machine-readable outcomes are in `.integration.local/remaining-work/final-verification.json`.

@@ -26,6 +26,7 @@ class SalaryStatementServiceTest {
     private FakeJdbcTemplate jdbc;
     private SalaryStatementService service;
     private String payloadSha;
+    private Map<String, Object> statementFixture;
 
     @BeforeEach
     void setUp() {
@@ -65,6 +66,7 @@ class SalaryStatementServiceTest {
         statement.put("period_year", 2026);
         statement.put("period_month", 10);
         statement.put("generated_at", Timestamp.from(Instant.parse("2026-11-01T00:00:00Z")));
+        statementFixture = statement;
         jdbc.row("FROM public.salary_statements s", statement);
     }
 
@@ -122,4 +124,24 @@ class SalaryStatementServiceTest {
             assertEquals(0, paths.count());
         }
     }
+    @Test
+    void downloadsPreserveStoredBytesAndRejectCorruptOrEscapingFiles() throws Exception {
+        byte[] pdf = StatementPdfRenderer.render(Map.of());
+        Path file = storage.resolve("frozen.pdf");
+        Files.write(file, pdf);
+        statementFixture.put("file_key", "frozen.pdf");
+        statementFixture.put("file_sha256", java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(pdf)));
+        statementFixture.put("statement_no", "SYNTHETIC-FROZEN");
+        statementFixture.put("payload", "{}");
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+                new org.springframework.security.authentication.TestingAuthenticationToken("synthetic", null, "statement.download"));
+        try {
+        assertArrayEquals(pdf, service.download(1L).content());
+        Files.writeString(file, "corrupt");
+        assertThrows(IllegalStateException.class, () -> service.download(1L));
+        statementFixture.put("file_key", "../outside.pdf");
+        assertThrows(IllegalStateException.class, () -> service.download(1L));
+        } finally { org.springframework.security.core.context.SecurityContextHolder.clearContext(); }
+    }
+
 }
